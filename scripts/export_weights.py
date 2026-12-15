@@ -298,7 +298,10 @@ def quantize_matrix_q8_0_row_split(w: np.ndarray, scale_dtype: str = "fp16") -> 
     assert K % 32 == 0, f"K={K} must be a multiple of 32"
     nb = K // 32
     blocks = w.reshape(M, nb, 32).astype(np.float32, copy=False)
-    amax = np.max(np.abs(blocks), axis=2)  # [M, nb]
+    # Keep one contiguous FP32 workspace even for strided checkpoint views.
+    work = np.empty((M, nb, 32), dtype=np.float32)
+    np.abs(blocks, out=work)
+    amax = np.max(work, axis=2)
     scale = np.divide(amax, np.float32(127.0), out=np.zeros_like(amax), where=amax > 0)
     if scale_dtype == "fp16":
         stored = scale.astype("<f2")
@@ -309,7 +312,7 @@ def quantize_matrix_q8_0_row_split(w: np.ndarray, scale_dtype: str = "fp16") -> 
         raise ValueError(f"Unsupported scale_dtype: {scale_dtype}")
     # A zero block (including FP16 underflow) has no reciprocal.
     inv_scale = np.divide(np.float32(1), scale, out=np.zeros_like(scale), where=scale > 0)
-    q = np.clip(np.rint(blocks * inv_scale[:, :, None]), -127, 127).astype(np.int8)
+    q = np.clip(np.rint(np.multiply(blocks, inv_scale[:, :, None], out=work)), -127, 127).astype(np.int8)
     scale_bytes_per_block = stored.itemsize
     s_bytes = stored.view(np.uint8).reshape(M, nb * scale_bytes_per_block)
     q_flat = q.reshape(M, K)  # [M, K] int8
