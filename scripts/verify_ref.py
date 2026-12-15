@@ -312,14 +312,34 @@ class AsmBinModel:
         return prefill_logits, gen
 
 
+def read_logits(path, vocab_size):
+    # np.fromfile silently drops a partial trailing element.
+    with open(path, "rb") as dump:
+        size = os.fstat(dump.fileno()).st_size
+        expected = vocab_size * 4
+        if size != expected:
+            raise ValueError(f"Bad logits dump: expected {expected} bytes, got {size}")
+        return np.fromfile(dump, dtype="<f4")
+
+
 def metrics(a: np.ndarray, b: np.ndarray):
-    diff = np.abs(a - b)
-    max_abs = float(np.max(diff))
-    mean_abs = float(np.mean(diff))
-    cos = float(np.dot(a.astype(np.float64), b.astype(np.float64)) / (
-        np.linalg.norm(a.astype(np.float64)) * np.linalg.norm(b.astype(np.float64))
-    ))
-    return max_abs, mean_abs, cos
+    if a.ndim != 1 or a.shape != b.shape or not a.size:
+        raise ValueError(f"Incompatible logit shapes: {a.shape} and {b.shape}")
+    for side, values in (("left", a), ("right", b)):
+        finite = np.isfinite(values)
+        if not finite.all():
+            raise ValueError(f"Nonfinite {side} logit at token {finite.argmin()}")
+
+    # Promote before subtraction and reduction: either can overflow FP32.
+    x, y = a.astype(np.float64), b.astype(np.float64)
+    diff = np.abs(x - y)
+    nx, ny = np.linalg.norm(x), np.linalg.norm(y)
+    if nx == 0 or ny == 0:
+        # Follow verify_train_ref.tensor_metrics for degenerate vectors.
+        cos = 1.0 if nx == ny else 0.0
+    else:
+        cos = float(np.dot(x, y) / (nx * ny))
+    return float(diff.max()), float(diff.mean()), cos
 
 
 def main():
@@ -417,8 +437,7 @@ def main():
             if args.think:
                 cmd.append("--think")
             proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
-            asm_logits = np.fromfile(dump_path, dtype="<f4")
-            assert asm_logits.shape == (model.vocab_size,), f"Bad logits shape {asm_logits.shape}"
+            asm_logits = read_logits(dump_path, model.vocab_size)
 
             # Parse prompt and gen token IDs from stderr
             asm_prompt_ids = None
