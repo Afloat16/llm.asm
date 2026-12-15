@@ -197,11 +197,16 @@ class AsmBinModel:
     def matvec_q8_f32(wq: np.ndarray, ws: np.ndarray, x: np.ndarray) -> np.ndarray:
         M, K = wq.shape
         nb = K // 32
-        wb = wq.reshape(M, nb, 32).astype(np.float32)
-        xb = x.reshape(nb, 32).astype(np.float32)
-        # Per-block FP32 dot products scaled by Q8_0 block scales (matches AVX2 kernel)
-        dots = np.einsum("mnb,nb->mn", wb, xb, optimize=True).astype(np.float32)
-        return np.sum(dots * ws, axis=1, dtype=np.float32)
+        xb = x.reshape(nb, 32).astype(np.float32, copy=False)
+        # Bound the FP32 expansion even for a full vocabulary projection.
+        rows = max(1, (1 << 20) // K)
+        result = np.empty(M, dtype=np.float32)
+        for start in range(0, M, rows):
+            chunk = slice(start, min(M, start + rows))
+            wb = wq[chunk].reshape(-1, nb, 32).astype(np.float32)
+            dots = np.einsum("mnb,nb->mn", wb, xb, optimize=True)
+            result[chunk] = np.sum(dots * ws[chunk], axis=1, dtype=np.float32)
+        return result
 
     @staticmethod
     def rmsnorm(x: np.ndarray, w: np.ndarray, eps: float) -> np.ndarray:
