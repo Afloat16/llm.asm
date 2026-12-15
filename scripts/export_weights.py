@@ -299,21 +299,19 @@ def quantize_matrix_q8_0_row_split(w: np.ndarray, scale_dtype: str = "fp16") -> 
     nb = K // 32
     blocks = w.reshape(M, nb, 32).astype(np.float32, copy=False)
     amax = np.max(np.abs(blocks), axis=2)  # [M, nb]
-    scale_f32 = np.where(amax > 0.0, amax / np.float32(127.0), np.float32(0.0)).astype(np.float32)
+    scale = np.divide(amax, np.float32(127.0), out=np.zeros_like(amax), where=amax > 0)
     if scale_dtype == "fp16":
-        scale_f16 = scale_f32.astype(np.float16)
-        scale_eff = scale_f16.astype(np.float32)
-        inv_scale = np.where(scale_eff > 0.0, np.float32(1.0) / scale_eff, np.float32(0.0)).astype(np.float32)
-        q = np.clip(np.rint(blocks * inv_scale[:, :, None]), -127, 127).astype(np.int8)
-        s_bytes = scale_f16.astype("<f2").view(np.uint8).reshape(M, nb * 2)
-        scale_bytes_per_block = 2
+        stored = scale.astype("<f2")
+        scale = stored.astype(np.float32)
     elif scale_dtype == "fp32":
-        inv_scale = np.where(scale_f32 > 0.0, np.float32(1.0) / scale_f32, np.float32(0.0)).astype(np.float32)
-        q = np.clip(np.rint(blocks * inv_scale[:, :, None]), -127, 127).astype(np.int8)
-        s_bytes = scale_f32.astype("<f4").view(np.uint8).reshape(M, nb * 4)
-        scale_bytes_per_block = 4
+        stored = scale.astype("<f4", copy=False)
     else:
         raise ValueError(f"Unsupported scale_dtype: {scale_dtype}")
+    # A zero block (including FP16 underflow) has no reciprocal.
+    inv_scale = np.divide(np.float32(1), scale, out=np.zeros_like(scale), where=scale > 0)
+    q = np.clip(np.rint(blocks * inv_scale[:, :, None]), -127, 127).astype(np.int8)
+    scale_bytes_per_block = stored.itemsize
+    s_bytes = stored.view(np.uint8).reshape(M, nb * scale_bytes_per_block)
     q_flat = q.reshape(M, K)  # [M, K] int8
     # Pack each row contiguously: [K int8][nb*scale_bytes_per_block scale bytes]
     row_packed = np.concatenate([q_flat.view(np.uint8), s_bytes], axis=1)
