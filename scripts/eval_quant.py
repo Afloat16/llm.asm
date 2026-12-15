@@ -213,8 +213,28 @@ def asm_logits(binp, model, tokens, threads, vocab):
 
 def log_softmax(x):
     x = x.astype(np.float64)
-    m = x.max(axis=-1, keepdims=True)
-    return x - m - np.log(np.exp(x - m).sum(axis=-1, keepdims=True))
+    x -= x.max(axis=-1, keepdims=True)
+    x -= np.log(np.exp(x).sum(axis=-1, keepdims=True))
+    return x
+
+
+def prediction_stats(logits, targets):
+    """The last position has no next-token target. Normalize only scored rows."""
+    lp = log_softmax(logits[:-1])
+    return lp, lp.argmax(1), -lp[np.arange(len(targets)), targets].sum()
+
+
+def kl_sum(base, candidate):
+    """Sum KL over token positions with one tile of temporary probabilities."""
+    if base is candidate:
+        return 0.0
+    total = 0.0
+    for start in range(0, len(base), 16):
+        rows = slice(start, start + 16)
+        delta = base[rows] - candidate[rows]
+        delta *= np.exp(base[rows])
+        total += delta.sum()
+    return total
 
 
 def model_labels(paths):
@@ -254,32 +274,36 @@ def main():
         npred = 0
         per_text = []
         for tf in a.texts:
-            text = open(tf, encoding="utf-8").read()
+            with open(tf, encoding="utf-8") as source:
+                text = source.read()
             toks = tokenize(a.bin, a.models[0], text)
             if len(toks) < 2:
                 print(f"{tf}: skipped ({len(toks)} tokens; need at least two)", file=sys.stderr)
                 continue
             tgt = np.asarray(toks[1:])
-            lps = {"bf16-ref": log_softmax(ref.logits(toks))[:-1]}
-            for m, label in zip(a.models, labels):
-                lps[label] = log_softmax(asm_logits(a.bin, m, toks, a.threads, vocab))[:-1]
             n = len(tgt)
             npred += n
-            lr = lps["bf16-ref"]
-            pr = np.exp(lr)
-            first = lps[names[1]]
-            pf = np.exp(first)
+            lr, ref_top, ref_nll = prediction_stats(ref.logits(toks), tgt)
+            first, first_top, first_nll = prediction_stats(
+                asm_logits(a.bin, a.models[0], toks, a.threads, vocab), tgt)
             row = {"text": os.path.basename(tf), "tokens": len(toks)}
-            for nm in names:
-                lp = lps[nm]
-                nll = -lp[np.arange(n), tgt].sum()
-                kl = (pr * (lr - lp)).sum()
-                t1 = int((lp.argmax(1) == lr.argmax(1)).sum())
-                klf = (pf * (first - lp)).sum()
-                t1f = int((lp.argmax(1) == first.argmax(1)).sum())
+            for index, nm in enumerate(names):
+                if index == 0:
+                    lp, top, nll = lr, ref_top, ref_nll
+                elif index == 1:
+                    lp, top, nll = first, first_top, first_nll
+                else:
+                    lp, top, nll = prediction_stats(
+                        asm_logits(a.bin, a.models[index - 1], toks, a.threads, vocab), tgt)
+                kl = kl_sum(lr, lp)
+                t1 = int((top == ref_top).sum())
+                klf = kl_sum(first, lp)
+                t1f = int((top == first_top).sum())
+                del lp
                 for k, v in (("nll", nll), ("kl_ref", kl), ("top1_ref", t1), ("kl_first", klf), ("top1_first", t1f)):
                     tot[nm][k] += v
                 row[nm] = {"ppl": float(np.exp(nll / n)), "kl_ref": float(kl / n), "top1_ref": t1 / n}
+            del lr, first
             per_text.append(row)
             print(f"{row['text']}: {len(toks)} tokens  " + "  ".join(f"{nm}: ppl {row[nm]['ppl']:.3f}" for nm in names), flush=True)
 
