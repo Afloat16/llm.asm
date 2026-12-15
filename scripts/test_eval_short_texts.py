@@ -76,7 +76,7 @@ print('PROMPT_TOKENS:' + ids, file=sys.stderr)
 
     def test_empty_calibration_chat_turns_keep_template_tokens(self):
         (self.root / "chat.json").write_text(json.dumps([{"user": "", "assistant": ""}]))
-        seqs = mi.calib_sequences(str(self.root / "missing-engine"), "unused-model", str(self.root))
+        seqs = list(mi.calib_sequences(str(self.root / "missing-engine"), "unused-model", str(self.root)))
         self.assertEqual(seqs, [[mi.IM_START, mi.USER, mi.NL, mi.IM_END, mi.NL,
                                 mi.IM_START, mi.ASSISTANT, mi.NL, mi.THINK, mi.NL2,
                                 mi.THINK_END, mi.NL2, mi.IM_END, mi.NL]])

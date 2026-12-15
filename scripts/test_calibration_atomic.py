@@ -13,7 +13,9 @@ import make_imatrix as mi
 class Reference:
     def __enter__(self): return self
     def __exit__(self, *args): pass
-    def logits(self, tokens):
+    def logits(self, tokens, *, compute_logits):
+        if compute_logits:
+            raise AssertionError("unexpected vocabulary projection")
         self.stats["0.qkv"] = np.array([2., 8.])
 
 
