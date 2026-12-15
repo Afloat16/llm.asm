@@ -339,26 +339,25 @@ def _quantize_q4_0_rows(w: np.ndarray, search: str, imp=None) -> bytes:
         ts = Q4_SEARCH_T_WIDE
     else:
         wts = None
-        ts = (-8.0,) if search == "none" else Q4_SEARCH_T
-    best_d = None
-    best_score = None
-    for t in ts:
-        q = np.clip(np.rint(x * (np.float32(t) / safe_m)), -8, 7)
-        wq = q if wts is None else wts * q
-        sxq = np.sum(x * wq, axis=2)
-        sqq = np.sum(q * wq, axis=2)
-        if search == "none" and wts is None:
-            d = (m[:, :, 0] / np.float32(t)).astype(np.float32)
-            score = np.zeros_like(d)
-        else:
+        ts = Q4_SEARCH_T
+    if search == "none" and wts is None:
+        # Direct scaling has no candidate comparison or least-squares fit.
+        best_d = m[:, :, 0] / np.float32(-8)
+    else:
+        best_d = None
+        for t in ts:
+            q = np.clip(np.rint(x * (np.float32(t) / safe_m)), -8, 7)
+            wq = q if wts is None else wts * q
+            sxq = np.sum(x * wq, axis=2)
+            sqq = np.sum(q * wq, axis=2)
             d = np.where(sqq > 0, sxq / np.where(sqq > 0, sqq, 1.0), 0.0).astype(np.float32)
             score = np.where(sqq > 0, sxq * sxq / np.where(sqq > 0, sqq, 1.0), 0.0)
-        if best_d is None:
-            best_d, best_score = d, score
-        else:
-            better = score > best_score
-            best_d = np.where(better, d, best_d)
-            best_score = np.where(better, score, best_score)
+            if best_d is None:
+                best_d, best_score = d, score
+            else:
+                better = score > best_score
+                best_d = np.where(better, d, best_d)
+                best_score = np.where(better, score, best_score)
     d16 = np.where(m[:, :, 0] == 0.0, 0.0, best_d).astype(np.float16)
     d_eff = d16.astype(np.float32)
     inv = np.where(d_eff != 0.0, np.float32(1.0) / np.where(d_eff == 0.0, 1.0, d_eff), 0.0).astype(np.float32)
