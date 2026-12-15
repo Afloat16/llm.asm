@@ -68,7 +68,13 @@ def main():
             ref.logits(s, compute_logits=False)
             ntok += len(s)
             print(f"  seq {i + 1}/{len(seqs)}: {len(s)} tokens", flush=True)
-        out = {k: (v / ntok).astype(np.float32) for k, v in ref.stats.items()}
+        out = {}
+        for key, sums in ref.stats.items():
+            with np.errstate(over="ignore"):
+                values = (sums / ntok).astype(np.float32)
+            if not np.isfinite(values).all():
+                ap.error(f"{key}: calibration mean squares are not finite in FP32")
+            out[key] = values
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     out_path = a.out if a.out.endswith(".npz") else a.out + ".npz"
     with atomic_output(out_path) as f:

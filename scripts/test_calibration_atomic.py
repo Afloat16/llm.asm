@@ -13,7 +13,9 @@ import make_imatrix as mi
 class Reference:
     def __enter__(self): return self
     def __exit__(self, *args): pass
-    def logits(self, tokens):
+    def logits(self, tokens, *, compute_logits):
+        if compute_logits:
+            raise AssertionError("unexpected vocabulary projection")
         self.stats["0.qkv"] = np.array([2., 8.])
 
 
@@ -23,6 +25,19 @@ class AtomicCalibrationTests(unittest.TestCase):
         with patch("sys.argv", argv), patch.object(mi, "calib_sequences", return_value=[[1, 2]]), \
              patch.object(mi, "Bf16Ref", return_value=Reference()), contextlib.redirect_stdout(io.StringIO()):
             mi.main()
+
+    def test_unrepresentable_statistics_preserve_existing_archive(self):
+        with tempfile.TemporaryDirectory() as td:
+            output = Path(td) / "stats.npz"
+            output.write_bytes(b"previous")
+            for value in (np.inf, np.nan, 1e100):
+                def invalid(ref, tokens, **kwargs):
+                    ref.stats["0.down"] = np.array([value])
+                with patch.object(Reference, "logits", invalid), contextlib.redirect_stderr(io.StringIO()) as err:
+                    with self.assertRaises(SystemExit):
+                        self.run_main(output)
+                self.assertIn("0.down", err.getvalue())
+                self.assertEqual(output.read_bytes(), b"previous")
 
     def test_failed_write_preserves_previous_artifact(self):
         with tempfile.TemporaryDirectory() as td:
