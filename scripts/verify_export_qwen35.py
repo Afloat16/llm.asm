@@ -67,9 +67,9 @@ check(H["type_mask"] == sum(1 << l for l, t in enumerate(types) if t == "linear_
 rot = int(cfgj["head_dim"] * cfgj.get("rope_parameters", {}).get("partial_rotary_factor", 1.0))
 check(H["rot"] == rot and H["flags2"] & ~4 == 3 and H["conv_k"] == cfgj["linear_conv_kernel_dim"]
       and (H["n_lk"], H["n_lv"], H["lk"], H["lv"]) == (Hk, Hv, Dk, Dv), "linear/rotary header fields vs config")
-check(H["flags"] & 4 and bool(H["flags"] & 1) == tied and (H["off_lm_head"] == 0) == tied,
-      f"flags fp16 scales, tied flag and lm_head offset vs tie_word_embeddings={tied}")
-SB = 2  # fp16 scales
+check(bool(H["flags"] & 1) == tied and (H["off_lm_head"] == 0) == tied,
+      f"tied flag and lm_head offset vs tie_word_embeddings={tied}")
+SB = 2 if H["flags"] & 4 else 4
 rowb = lambda K: K + (K // 32) * SB
 rowb4 = lambda K: K // 2 + K // 16  # Q4_0: packed nibbles + fp16 scales
 
@@ -115,7 +115,7 @@ def q8_compare(cls, off, mats_fn, M, K, name, q4=False):
         r1 = min(M, r0 + 4096)
         raw = np.asarray(mm[off + r0 * rowb(K): off + r1 * rowb(K)]).reshape(r1 - r0, rowb(K))
         q = raw[:, :K].view(np.int8).reshape(r1 - r0, nb, 32).astype(np.float32)
-        sc = raw[:, K:].copy().view("<f2").astype(np.float32).reshape(r1 - r0, nb)
+        sc = raw[:, K:].copy().view("<f2" if SB == 2 else "<f4").astype(np.float32).reshape(r1 - r0, nb)
         deq = q * sc[:, :, None]
         w = mats_fn(r0, r1).reshape(r1 - r0, nb, 32)
         err = np.abs(deq - w)
