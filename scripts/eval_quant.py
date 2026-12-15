@@ -78,13 +78,13 @@ def causal_attention(q, k, v):
     scale = np.float32(np.sqrt(hd))
     for start in range(0, n, ATTENTION_ROWS):
         stop = min(start + ATTENTION_ROWS, n)
-        scores = q[start:stop] @ k.T
+        scores = q[start:stop] @ k[:stop].T
         scores /= scale
         scores += np.triu(np.full(scores.shape, -np.inf, dtype=np.float32), start + 1)
         scores -= scores.max(axis=1, keepdims=True)
         np.exp(scores, out=scores)
         scores /= scores.sum(axis=1, keepdims=True)
-        result[start:stop] = scores @ v
+        result[start:stop] = scores @ v[:stop]
     return result
 
 
