@@ -26,7 +26,11 @@ IM_START, IM_END, USER, ASSISTANT, NL, NL2, THINK, THINK_END = 151644, 151645, 8
 
 def calib_sequences(binp, tok_model, calib_dir):
     seqs = []
-    chats = json.load(open(os.path.join(calib_dir, "chat.json"), encoding="utf-8"))
+    chat_path = os.path.join(calib_dir, "chat.json")
+    chats = []
+    if os.path.exists(chat_path):
+        with open(chat_path, encoding="utf-8") as f:
+            chats = json.load(f)
     for c in chats:  # <|im_start|>user\n{u}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n{a}<|im_end|>\n
         u = tokenize(binp, tok_model, c["user"])
         a = tokenize(binp, tok_model, c["assistant"])
@@ -34,9 +38,12 @@ def calib_sequences(binp, tok_model, calib_dir):
                     + a + [IM_END, NL])
     for name in sorted(os.listdir(calib_dir)):
         if name.endswith(".txt"):
-            text = open(os.path.join(calib_dir, name), encoding="utf-8").read()
+            with open(os.path.join(calib_dir, name), encoding="utf-8") as f:
+                text = f.read()
             for para in [p for p in text.split("\n\n") if p.strip()]:
-                seqs.append(tokenize(binp, tok_model, para))
+                tokens = tokenize(binp, tok_model, para)
+                if tokens:
+                    seqs.append(tokens)
     return seqs
 
 
@@ -51,6 +58,8 @@ def main():
 
     np.seterr(over="ignore")
     seqs = calib_sequences(a.bin, a.tok_model, a.calib_dir)
+    if not seqs:
+        ap.error("calibration corpus contains no tokens; add chat.json or nonempty .txt documents")
     with Bf16Ref(a.bf16_dir) as ref:
         ref.stats = {}
         ntok = 0
