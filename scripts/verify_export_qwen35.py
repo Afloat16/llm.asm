@@ -220,7 +220,9 @@ tj = json.load(open(tok_json))
 vcb = tj["model"]["vocab"]; merges = tj["model"]["merges"]
 bad = 0
 rng = np.random.default_rng(0)
-ranks = list(range(min(3000, len(merges)))) + list(rng.integers(0, len(merges), 20000))
+ranks = list(range(min(3000, len(merges))))
+if merges:
+    ranks += list(rng.integers(0, len(merges), 20000))
 for rank in ranks:
     a_, b_ = merges[rank].split(" ") if isinstance(merges[rank], str) else merges[rank]
     key = (vcb[a_] << 32) | vcb[b_]
