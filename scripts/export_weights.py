@@ -312,7 +312,10 @@ def quantize_matrix_q8_0_row_split(w: np.ndarray, scale_dtype: str = "fp16") -> 
         raise ValueError(f"Unsupported scale_dtype: {scale_dtype}")
     # A zero block (including FP16 underflow) has no reciprocal.
     inv_scale = np.divide(np.float32(1), scale, out=np.zeros_like(scale), where=scale > 0)
-    q = np.clip(np.rint(np.multiply(blocks, inv_scale[:, :, None], out=work)), -127, 127).astype(np.int8)
+    np.multiply(blocks, inv_scale[:, :, None], out=work)
+    np.rint(work, out=work)
+    np.clip(work, -127, 127, out=work)
+    q = work.astype(np.int8)
     scale_bytes_per_block = stored.itemsize
     s_bytes = stored.view(np.uint8).reshape(M, nb * scale_bytes_per_block)
     q_flat = q.reshape(M, K)  # [M, K] int8
