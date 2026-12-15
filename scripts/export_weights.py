@@ -899,7 +899,7 @@ def export_model(model_dir: str, out_path: str, max_seq_len: int = 4096, scale_d
         return write_q8_matrix(out, ck, name, expected_shape, scale_dtype)
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
-    tok_blob = build_tokenizer_blob(tok_path, vocab_size)
+    tok_blob = build_tokenizer_blob(tok_path, vocab_size, os.path.join(model_dir, "tokenizer_config.json"))
     expect = asmbin_size(c, len(tok_blob), scale_dtype, q4_mask=q4_mask, q4_embed=q4_embed)
     print(f"Expected output size: {expect:,} bytes ({expect / (1024**3):.2f} GiB)")
 
