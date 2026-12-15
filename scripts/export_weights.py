@@ -362,12 +362,16 @@ def _quantize_q4_0_rows(w: np.ndarray, search: str, imp=None) -> bytes:
                 better = score > best_score
                 np.divide(sxq, denom, out=best_d, where=better)
                 np.copyto(best_score, score, where=better)
+        del q, wq
     d16 = np.where(m[:, :, 0] == 0.0, 0.0, best_d).astype(np.float16)
     d_eff = d16.astype(np.float32)
     inv = np.where(d_eff != 0.0, np.float32(1.0) / np.where(d_eff == 0.0, 1.0, d_eff), 0.0).astype(np.float32)
-    q = np.clip(np.rint(x * inv[:, :, None]), -8, 7).astype(np.int16)
-    c = (q + 8).astype(np.uint8).reshape(M, K // 64, 2, 32)
-    packed = (c[:, :, 0, :] | (c[:, :, 1, :] << 4)).astype(np.uint8).reshape(M, K // 2)
+    codes = np.multiply(x, inv[:, :, None], order="C")
+    np.rint(codes, out=codes)
+    np.clip(codes, -8, 7, out=codes)
+    codes += 8
+    c = codes.astype(np.uint8).reshape(M, K // 64, 2, 32)
+    packed = (c[:, :, 0, :] | (c[:, :, 1, :] << 4)).reshape(M, K // 2)
     s_bytes = d16.astype("<f2").view(np.uint8).reshape(M, nb * 2)
     return np.concatenate([packed, s_bytes], axis=1).tobytes()
 
