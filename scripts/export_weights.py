@@ -650,15 +650,20 @@ def _qkx_search(x, wts, nmax=15, rmin=-1.0, rdelta=0.1, nstep=20):
     sx = np.sum(wx, axis=-1, keepdims=True)
     best_s = (rng / nmax)
     best_m = xmin
-    q = np.clip(np.rint(centered * (nmax / rng)), 0, nmax)
+    # Reuse the initial code array for every search step.
+    q = np.multiply(centered, nmax / rng)
+    np.rint(q, out=q)
+    np.clip(q, 0, nmax, out=q)
     best_err = np.sum(wts * (best_s * q + best_m - x) ** 2, axis=-1, keepdims=True)
     for k in range(nstep + 1):
         iscale = (rmin + rdelta * k + nmax) / rng
-        l = np.clip(np.rint(iscale * centered), 0, nmax)
-        wl = wts * l
+        np.multiply(iscale, centered, out=q)
+        np.rint(q, out=q)
+        np.clip(q, 0, nmax, out=q)
+        wl = wts * q
         sl = np.sum(wl, axis=-1, keepdims=True)
-        sl2 = np.sum(wl * l, axis=-1, keepdims=True)
-        sxl = np.sum(wx * l, axis=-1, keepdims=True)
+        sl2 = np.sum(wl * q, axis=-1, keepdims=True)
+        sxl = np.sum(wx * q, axis=-1, keepdims=True)
         D = sw * sl2 - sl * sl
         ok = D > 0
         Ds = np.where(ok, D, 1.0)
@@ -667,7 +672,7 @@ def _qkx_search(x, wts, nmax=15, rmin=-1.0, rdelta=0.1, nstep=20):
         pos = m > 0
         s = np.where(pos, sxl / np.where(sl2 > 0, sl2, 1.0), s)
         m = np.where(pos, 0.0, m)
-        err = np.sum(wts * (s * l + m - x) ** 2, axis=-1, keepdims=True)
+        err = np.sum(wts * (s * q + m - x) ** 2, axis=-1, keepdims=True)
         better = ok & (err < best_err)
         best_s = np.where(better, s, best_s)
         best_m = np.where(better, m, best_m)
