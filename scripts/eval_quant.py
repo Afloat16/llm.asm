@@ -18,6 +18,7 @@ usage: scripts/eval_quant.py --bf16-dir models/qwen3-0.6b-bf16 \
 """
 import argparse
 from collections import Counter
+from functools import partial
 import json
 import os
 import re
@@ -32,10 +33,12 @@ import export_weights as ew  # noqa: E402
 
 
 # ---------------------------------------------------------------- reference
-def _fq_q8(w, name=None):
+def _fq_q8(w, name=None, scale_dtype="fp16"):
     M, K = w.shape
-    b = np.frombuffer(ew.quantize_matrix_q8_0_row_split(w), np.uint8).reshape(M, K + K // 16)
-    d = b[:, K:].copy().view("<f2").astype(np.float32)
+    dtype = "<f4" if scale_dtype == "fp32" else "<f2"
+    raw = ew.quantize_matrix_q8_0_row_split(w, scale_dtype=scale_dtype)
+    b = np.frombuffer(raw, np.uint8).reshape(M, -1)
+    d = b[:, K:].view(dtype).astype(np.float32, copy=False)
     return (b[:, :K].view(np.int8).astype(np.float32).reshape(M, K // 32, 32) * d[:, :, None]).reshape(M, K)
 
 
@@ -48,21 +51,22 @@ _GRP = {"q_proj": "qkv", "k_proj": "qkv", "v_proj": "qkv", "o_proj": "o",
         "gate_proj": "gate_up", "up_proj": "gate_up", "down_proj": "down"}
 
 
-def make_fq(kind, imatrix=None):
+def make_fq(kind, imatrix=None, q8_keep=(), scale_dtype="fp16"):
     """Quantize-dequantize function for --ref-fake-quant, optionally imatrix-weighted
     exactly like export_weights.py --imatrix."""
     if kind is None:
         return None
     if kind == "q8_0":
-        return _fq_q8
+        return partial(_fq_q8, scale_dtype=scale_dtype)
     im = np.load(imatrix) if imatrix else None
 
     def f(w, name):
         M, K = w.shape
-        imp = None
-        if im is not None:
-            m = re.search(r"layers\.(\d+)\.\w+\.(\w+)$", name)
-            imp = im[f"{m.group(1)}.{_GRP[m.group(2)]}"]
+        _, layer, _, projection = name.rsplit(".", 3)
+        group = _GRP[projection]
+        if group in q8_keep:
+            return _fq_q8(w)
+        imp = im[f"{layer}.{group}"] if im is not None else None
         if kind == "q4_0":
             return ew.dequantize_q4_0_rows(ew.quantize_matrix_q4_0_row_split(w, imp=imp), M, K)
         return ew.dequantize_q4k_rows(ew.quantize_matrix_q4k_row_split(w, imp=imp), M, K)
@@ -94,14 +98,20 @@ def causal_attention(q, k, v):
 
 class Bf16Ref:
     """FP32 forward pass from BF16/F16/F32 checkpoint weights. fake_quant='q4_0' / 'q8_0' replaces the 7
-    projections by their quantize-dequantize image (embedding then Q8_0), so the
+    projections by their quantize-dequantize image (embedding defaults to Q8_0), so the
     asm engine can be checked against exactly the weights it runs."""
 
-    def __init__(self, model_dir, fake_quant=None, imatrix=None):
-        self.fq = make_fq(fake_quant, imatrix)
+    def __init__(self, model_dir, fake_quant=None, imatrix=None, *, q8_keep=(),
+                 embed_quant="q8_0", scale_dtype="fp16"):
         self.stats = None  # dict -> accumulate sum(x^2) per input channel of every projection group
         with open(os.path.join(model_dir, "config.json")) as f:
             self.cfg = json.load(f)
+        if embed_quant == "q4_0" and not self.cfg.get("tie_word_embeddings", True):
+            raise ValueError("Q4 embedding requires tied embeddings")
+        if scale_dtype == "fp32" and (fake_quant != "q8_0" or embed_quant != "q8_0"):
+            raise ValueError("FP32 scales require Q8_0 projections and embeddings")
+        self.fq = make_fq(fake_quant, imatrix, q8_keep, scale_dtype)
+        self.embed = _fq_q4 if embed_quant == "q4_0" else partial(_fq_q8, scale_dtype=scale_dtype)
         self.checkpoint = ew.Checkpoint(model_dir)
 
     def close(self):
@@ -134,9 +144,9 @@ class Bf16Ref:
         token_ids, inverse = np.unique(tokens, return_inverse=True)
         emb = np.concatenate([self.checkpoint.read_rows_f32(embed_name, int(t), int(t) + 1)
                               for t in token_ids], axis=0)
-        h = emb[inverse]  # [N, D]; only read the embedding rows used by this sequence
         if self.fq:
-            h = _fq_q8(h)
+            emb = self.embed(emb)  # Quantize repeated token IDs only once.
+        h = emb[inverse]
 
         def rms(x, w):
             return (x / np.sqrt(np.mean(x.astype(np.float64) ** 2, axis=-1, keepdims=True) + eps)).astype(np.float32) * w
@@ -182,7 +192,7 @@ class Bf16Ref:
         out = np.empty((N, V), dtype=np.float32)
         for r in range(0, V, 16384):
             e = self.checkpoint.read_rows_f32(head, r, min(r + 16384, V))
-            out[:, r : r + 16384] = h @ (_fq_q8(e) if self.fq else e).T
+            out[:, r : r + 16384] = h @ (self.embed(e) if self.fq else e).T
         return out
 
 
@@ -240,14 +250,35 @@ def main():
     ap.add_argument("--ref-fake-quant", choices=["q4_0", "q4_k", "q8_0"],
                     help="reference uses quantize-dequantized projections (kernel exactness check)")
     ap.add_argument("--ref-imatrix", help="imatrix .npz used for --ref-fake-quant (as export --imatrix)")
+    ap.add_argument("--ref-q8-keep", default="", help="comma-separated Q8 groups as in export --q8-keep")
+    ap.add_argument("--ref-embed-quant", choices=["q8_0", "q4_0"], default="q8_0",
+                    help="match export --embed-quant for tied embeddings and output")
+    ap.add_argument("--ref-scale-dtype", choices=["fp16", "fp32"], default="fp16",
+                    help="match export --scale-dtype for Q8_0")
     a = ap.parse_args()
+    keep = {g for g in a.ref_q8_keep.split(",") if g}
+    if keep.difference(_GRP.values()):
+        ap.error("unknown --ref-q8-keep group (use qkv,o,gate_up,down)")
+    if (keep or a.ref_imatrix) and a.ref_fake_quant not in ("q4_0", "q4_k"):
+        ap.error("--ref-q8-keep and --ref-imatrix require a Q4 projection reference")
+    options = {}
+    if keep:
+        options["q8_keep"] = keep
+    if a.ref_embed_quant != "q8_0":
+        if not a.ref_fake_quant:
+            ap.error("--ref-embed-quant q4_0 requires --ref-fake-quant")
+        options["embed_quant"] = a.ref_embed_quant
+    if a.ref_scale_dtype == "fp32":
+        if a.ref_fake_quant != "q8_0" or a.ref_embed_quant != "q8_0":
+            ap.error("--ref-scale-dtype fp32 requires Q8_0 projections and embeddings")
+        options["scale_dtype"] = a.ref_scale_dtype
     try:
         labels = model_labels(a.models)
     except ValueError as e:
         ap.error(str(e))
 
     np.seterr(over="ignore")
-    with Bf16Ref(a.bf16_dir, a.ref_fake_quant, a.ref_imatrix) as ref:
+    with Bf16Ref(a.bf16_dir, a.ref_fake_quant, a.ref_imatrix, **options) as ref:
         vocab = ref.cfg["vocab_size"]
         names = ["bf16-ref"] + labels
         tot = {n: {"nll": 0.0, "kl_ref": 0.0, "top1_ref": 0, "kl_first": 0.0, "top1_first": 0} for n in names}
