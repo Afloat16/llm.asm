@@ -345,8 +345,11 @@ def _quantize_q4_0_rows(w: np.ndarray, search: str, imp=None) -> bytes:
         best_d = m[:, :, 0] / np.float32(-8)
     else:
         best_d = None
+        q = np.empty_like(x, order="C")
         for t in ts:
-            q = np.clip(np.rint(x * (np.float32(t) / safe_m)), -8, 7)
+            np.multiply(x, np.float32(t) / safe_m, out=q)
+            np.rint(q, out=q)
+            np.clip(q, -8, 7, out=q)
             wq = q if wts is None else wts * q
             sxq = np.sum(x * wq, axis=2)
             sqq = np.sum(q * wq, axis=2)
