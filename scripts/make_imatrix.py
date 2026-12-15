@@ -20,6 +20,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from eval_quant import Bf16Ref, tokenize  # noqa: E402
+from atomic_output import atomic_output  # noqa: E402
 
 IM_START, IM_END, USER, ASSISTANT, NL, NL2, THINK, THINK_END = 151644, 151645, 872, 77091, 198, 271, 151667, 151668
 
@@ -60,8 +61,10 @@ def main():
             print(f"  seq {i + 1}/{len(seqs)}: {len(s)} tokens", flush=True)
         out = {k: (v / ntok).astype(np.float32) for k, v in ref.stats.items()}
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-    np.savez_compressed(a.out, ntokens=np.int64(ntok), **out)
-    print(f"imatrix: {len(out)} tensors from {ntok} tokens ({len(seqs)} sequences) -> {a.out}")
+    out_path = a.out if a.out.endswith(".npz") else a.out + ".npz"
+    with atomic_output(out_path) as f:
+        np.savez_compressed(f, ntokens=np.int64(ntok), **out)
+    print(f"imatrix: {len(out)} tensors from {ntok} tokens ({len(seqs)} sequences) -> {out_path}")
 
 
 if __name__ == "__main__":
