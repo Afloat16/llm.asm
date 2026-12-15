@@ -353,14 +353,15 @@ def _quantize_q4_0_rows(w: np.ndarray, search: str, imp=None) -> bytes:
             wq = q if wts is None else wts * q
             sxq = np.sum(x * wq, axis=2)
             sqq = np.sum(q * wq, axis=2)
-            d = np.where(sqq > 0, sxq / np.where(sqq > 0, sqq, 1.0), 0.0).astype(np.float32)
-            score = np.where(sqq > 0, sxq * sxq / np.where(sqq > 0, sqq, 1.0), 0.0)
+            denom = np.where(sqq > 0, sqq, 1.0)
+            score = np.where(sqq > 0, sxq * sxq / denom, 0.0)
             if best_d is None:
-                best_d, best_score = d, score
+                best_d = np.divide(sxq, denom, out=np.zeros_like(sxq), where=sqq > 0)
+                best_score = score
             else:
                 better = score > best_score
-                best_d = np.where(better, d, best_d)
-                best_score = np.where(better, score, best_score)
+                np.divide(sxq, denom, out=best_d, where=better)
+                np.copyto(best_score, score, where=better)
     d16 = np.where(m[:, :, 0] == 0.0, 0.0, best_d).astype(np.float16)
     d_eff = d16.astype(np.float32)
     inv = np.where(d_eff != 0.0, np.float32(1.0) / np.where(d_eff == 0.0, 1.0, d_eff), 0.0).astype(np.float32)
