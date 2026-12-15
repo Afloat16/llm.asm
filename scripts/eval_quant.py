@@ -162,6 +162,9 @@ class Bf16Ref:
 
 # ---------------------------------------------------------------- asm engine
 def tokenize(binp, model, text):
+    # The engine rejects an empty raw prompt before printing token IDs.
+    if text == "":
+        return []
     r = subprocess.run([binp, "-m", model, "--raw", "-p", text, "-n", "1", "-t", "1", "--print-tokens"],
                        capture_output=True, check=True)
     m = re.search(rb"PROMPT_TOKENS:([0-9,]+)", r.stdout + r.stderr)
@@ -210,6 +213,9 @@ def main():
         for tf in a.texts:
             text = open(tf, encoding="utf-8").read()
             toks = tokenize(a.bin, a.models[0], text)
+            if len(toks) < 2:
+                print(f"{tf}: skipped ({len(toks)} tokens; need at least two)", file=sys.stderr)
+                continue
             tgt = np.asarray(toks[1:])
             lps = {"bf16-ref": log_softmax(ref.logits(toks))[:-1]}
             for m in a.models:
@@ -234,6 +240,8 @@ def main():
             per_text.append(row)
             print(f"{row['text']}: {len(toks)} tokens  " + "  ".join(f"{nm}: ppl {row[nm]['ppl']:.3f}" for nm in names), flush=True)
 
+        if not npred:
+            ap.error("no next-token predictions: each evaluated text needs at least two tokens")
         print(f"\nAll texts: {npred} next-token predictions")
         print(f"{'model':36s} {'ppl':>8s} {'KL(ref||m)':>11s} {'top1=ref':>9s} {'KL(' + names[1][:10] + '||m)':>22s} {'top1=' + names[1][:10]:>16s}")
         summary = {}
