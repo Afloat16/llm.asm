@@ -297,9 +297,23 @@ log_f64:
     mov     rcx, rax
     shr     rcx, 52
     and     ecx, 0x7FF
+    test    ecx, ecx
+    jnz     .normal
+    ; Positive subnormals have no implicit leading bit. Normalize the
+    ; significand with integer shifts, including when MXCSR enables DAZ.
+    bsr     rcx, rax
+    mov     edx, 52
+    sub     edx, ecx
+    mov     ecx, edx
+    shl     rax, cl
+    neg     rcx
+    sub     rcx, 1022
+    jmp     .mantissa
+.normal:
     sub     rcx, 1023                   ; rcx = exponent e
 
     ; Replace exponent with 1023 -> m in [1.0, 2.0)
+.mantissa:
     mov     rdx, 0x000FFFFFFFFFFFFF
     and     rax, rdx
     mov     rdx, 0x3FF0000000000000
