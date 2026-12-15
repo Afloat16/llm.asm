@@ -710,8 +710,14 @@ def _quantize_q4k_rows(w: np.ndarray, imp=None) -> bytes:
     mnq = np.clip(np.rint(mn / np.where(dmf > 0, dmf, 1.0)), 0, 63).astype(np.uint32)
     s_eff = (df * scq)[..., None]                      # [M, nsb, 8, 1]
     m_eff = (dmf * mnq)[..., None]
-    q = np.clip(np.rint((x + m_eff) / np.where(s_eff > 0, s_eff, 1.0)), 0, 15)
-    q = np.where(s_eff > 0, q, 0).astype(np.uint8).reshape(M, K // 64, 2, 32)
+    # Keep the existing promoted precision through rounding. A zero
+    # superblock scale produces zero codes without a second float array.
+    codes = np.add(x, m_eff)
+    codes /= np.where(s_eff > 0, s_eff, 1.0)
+    np.rint(codes, out=codes)
+    np.clip(codes, 0, 15, out=codes)
+    np.copyto(codes, 0, where=~(s_eff > 0))
+    q = codes.astype(np.uint8).reshape(M, K // 64, 2, 32)
     packed = (q[:, :, 0, :] | (q[:, :, 1, :] << 4)).astype(np.uint8).reshape(M, K // 2)
     hdr = np.zeros((M, nsb, 16), dtype=np.uint8)
     hdr[:, :, 0:2] = d.astype("<f2").view(np.uint8).reshape(M, nsb, 2)
