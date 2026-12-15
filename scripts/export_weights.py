@@ -308,8 +308,16 @@ def quantize_matrix_q8_0_row_split(w: np.ndarray, scale_dtype: str = "fp16") -> 
         s_bytes = scale_f16.astype("<f2").view(np.uint8).reshape(M, nb * 2)
         scale_bytes_per_block = 2
     elif scale_dtype == "fp32":
-        inv_scale = np.where(scale_f32 > 0.0, np.float32(1.0) / scale_f32, np.float32(0.0)).astype(np.float32)
-        q = np.clip(np.rint(blocks * inv_scale[:, :, None]), -127, 127).astype(np.int8)
+        # A representable subnormal scale need not have a finite reciprocal.
+        # Retain ordinary rounding and wire bytes; divide only those blocks
+        # directly so their smaller values do not all saturate at +/-127.
+        tiny = (scale_f32 > 0) & (scale_f32 <= np.float32(1.0 / np.finfo(np.float32).max))
+        safe = np.where(tiny, np.float32(1.0), scale_f32)
+        inv_scale = np.divide(np.float32(1.0), safe, out=np.zeros_like(safe), where=safe > 0)
+        scaled = blocks * inv_scale[:, :, None]
+        if tiny.any():
+            scaled[tiny] = blocks[tiny] / scale_f32[tiny, None]
+        q = np.clip(np.rint(scaled), -127, 127).astype(np.int8)
         s_bytes = scale_f32.astype("<f4").view(np.uint8).reshape(M, nb * 4)
         scale_bytes_per_block = 4
     else:
