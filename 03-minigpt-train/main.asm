@@ -676,6 +676,10 @@ _start:
     mov     r9d, 1                      ; write_dlogits = 1
     call    gpt_forward
     vmovss  [rbp + TRN_LAST_LOSS], xmm0
+    vmovd   eax, xmm0
+    and     eax, 0x7FFFFFFF
+    cmp     eax, 0x7F800000
+    jae     .err_train_loss            ; do not backpropagate or save a diverged run
 
     ; Backward pass
     mov     rdi, [rbp + TRN_BUF_BATCH_X]
@@ -991,6 +995,19 @@ _start:
     mov     edi, 2
     call    write_cstr
     mov     edi, 4
+    call    sys_exit_group
+
+.err_train_loss:
+    cmp     qword [rel tui_active], 0
+    je      .print_train_error
+    call    tui_finish
+.print_train_error:
+    mov     edi, 2
+    lea     rsi, [rel msg_err_train_loss]
+    call    write_cstr
+    call    tp_shutdown
+    call    gpt_free
+    mov     edi, 10
     call    sys_exit_group
 
 .err_save:
@@ -2934,6 +2951,7 @@ msg_err_data_short: db "error: dataset too short for --seq (the train and val sp
 msg_err_ckpt:      db "error: failed to load checkpoint", 10, 0
 msg_err_resume_ckpt: db "error: --resume needs a valid checkpoint from --save-state", 10, 0
 msg_err_save:      db "error: failed to save checkpoint", 10, 0
+msg_err_train_loss: db "error: nonfinite training loss; stopping before backward/update", 10, 0
 msg_err_oom:       db "error: mmap arena allocation failed", 10, 0
 msg_err_shape:     db "error: --dim, --hidden and head_dim must be multiples of 16, and --heads must divide --dim", 10, 0
 msg_err_dump_path: db "error: --dump-debug path is longer than 493 bytes", 10, 0
