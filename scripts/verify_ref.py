@@ -205,7 +205,8 @@ class AsmBinModel:
             chunk = slice(start, min(M, start + rows))
             wb = wq[chunk].reshape(-1, nb, 32).astype(np.float32)
             dots = np.einsum("mnb,nb->mn", wb, xb, optimize=True)
-            result[chunk] = np.sum(dots * ws[chunk], axis=1, dtype=np.float32)
+            dots *= ws[chunk]
+            np.sum(dots, axis=1, dtype=np.float32, out=result[chunk])
         return result
 
     @staticmethod
