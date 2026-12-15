@@ -172,8 +172,9 @@ def asm_logits(binp, model, tokens, threads, vocab):
     with tempfile.NamedTemporaryFile(suffix=".f32", delete=False) as f:
         path = f.name
     try:
+        thread_args = [] if threads is None else ["-t", str(threads)]
         subprocess.run([binp, "-m", model, "--raw", "--tokens", ",".join(map(str, tokens)), "-n", "1",
-                        "-t", str(threads), "-c", str(max(256, len(tokens) + 8)), "--dump-all-logits", path],
+                        *thread_args, "-c", str(max(256, len(tokens) + 8)), "--dump-all-logits", path],
                        capture_output=True, check=True)
         a = np.fromfile(path, dtype=np.float32)
     finally:
@@ -193,7 +194,7 @@ def main():
     ap.add_argument("--models", nargs="+", required=True)
     ap.add_argument("--texts", nargs="+", required=True)
     ap.add_argument("--bin", default="build/asm-llm")
-    ap.add_argument("--threads", type=int, default=os.cpu_count())
+    ap.add_argument("--threads", type=int, help="override the engine's automatic CPU/thread policy")
     ap.add_argument("--json", help="write results here")
     ap.add_argument("--ref-fake-quant", choices=["q4_0", "q4_k", "q8_0"],
                     help="reference uses quantize-dequantized projections (kernel exactness check)")
