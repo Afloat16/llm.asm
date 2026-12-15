@@ -340,6 +340,12 @@ log_f64:
 ; Range reduction + degree-10 Taylor polynomial in FP64 (~1e-13 rel err).
 ; ----------------------------------------------------------------------------
 exp_f64:
+    vucomisd xmm0, xmm0
+    jp      .return                    ; preserve NaN
+    vucomisd xmm0, [rel d_exp_upper]
+    ja      .overflow
+    vucomisd xmm0, [rel d_exp_lower]
+    jb      .underflow
     vmulsd  xmm1, xmm0, [rel d_log2e]
 %if SSE2
     cvtsd2si rax, xmm1                  ; k = round-to-nearest-even
@@ -367,10 +373,38 @@ exp_f64:
     VFMADD213SD xmm3, xmm0, [rel d_one]
     VFMADD213SD xmm3, xmm0, [rel d_one]
 
+    cmp     rax, -1022
+    jl      .subnormal
+    cmp     rax, 1023
+    jg      .high
     add     rax, 1023
     shl     rax, 52
     vmovq   xmm2, rax                   ; 2^k
     vmulsd  xmm0, xmm3, xmm2
+.return:
+    ret
+.subnormal:
+    ; Construct a normal power first; the last multiplication supplies
+    ; gradual underflow instead of putting a negative exponent in bits.
+    add     rax, 1023 + 54
+    shl     rax, 52
+    vmovq   xmm2, rax
+    vmulsd  xmm0, xmm3, xmm2
+    vmulsd  xmm0, xmm0, [rel d_exp_downscale]
+    ret
+.high:
+    ; k=1024 is still finite when the reduced polynomial is below one.
+    mov     rax, 0x7FE0000000000000     ; 2^1023
+    vmovq   xmm2, rax
+    vmulsd  xmm0, xmm3, xmm2
+    vaddsd  xmm0, xmm0, xmm0
+    ret
+.overflow:
+    mov     rax, 0x7FF0000000000000
+    vmovq   xmm0, rax
+    ret
+.underflow:
+    vxorpd  xmm0, xmm0, xmm0
     ret
 
 ; ----------------------------------------------------------------------------
@@ -1606,6 +1640,9 @@ d_inv11:     dq 0.09090909090909090909
 d_inv13:     dq 0.07692307692307692308
 
 ; exp_f64 Taylor coefficients: 1/3! .. 1/10!
+d_exp_upper:     dq 709.782712893384
+d_exp_lower:     dq -745.1332191019411
+d_exp_downscale: dq 5.5511151231257827e-17 ; 2^-54
 d_e3:        dq 0.16666666666666666667
 d_e4:        dq 0.04166666666666666667
 d_e5:        dq 0.00833333333333333333
