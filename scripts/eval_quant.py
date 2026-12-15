@@ -68,6 +68,18 @@ def make_fq(kind, imatrix=None):
     return f
 
 
+def causal_attention(q, k, v, mask):
+    """Causal attention for a single query head and its associated KV head."""
+    n, hd = q.shape
+    scores = q @ k.T
+    scores /= np.float32(np.sqrt(hd))
+    scores += mask
+    scores -= scores.max(axis=1, keepdims=True)
+    np.exp(scores, out=scores)
+    scores /= scores.sum(axis=1, keepdims=True)
+    return scores @ v
+
+
 class Bf16Ref:
     """FP32 forward pass from BF16/F16/F32 checkpoint weights. fake_quant='q4_0' / 'q8_0' replaces the 7
     projections by their quantize-dequantize image (embedding then Q8_0), so the
@@ -137,10 +149,7 @@ class Bf16Ref:
             att = np.empty((N, H, hd), dtype=np.float32)
             g = H // KV
             for hh in range(H):
-                s = (q[:, hh, :] @ k[:, hh // g, :].T) / np.float32(np.sqrt(hd)) + mask
-                s = np.exp(s - s.max(axis=1, keepdims=True))
-                s /= s.sum(axis=1, keepdims=True)
-                att[:, hh, :] = s @ v[:, hh // g, :]
+                att[:, hh, :] = causal_attention(q[:, hh], k[:, hh // g], v[:, hh // g], mask)
             self._acc(f"{l}.o", att.reshape(N, H * hd))
             h = h + att.reshape(N, H * hd) @ W("self_attn.o_proj").T
             xn = rms(h, W("post_attention_layernorm"))
