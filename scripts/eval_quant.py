@@ -69,6 +69,8 @@ def make_fq(kind, imatrix=None):
 
 
 ATTENTION_ROWS = 128
+# All keys before the current tile are visible. Only its diagonal needs a mask.
+_CAUSAL_MASK = np.triu(np.full((ATTENTION_ROWS, ATTENTION_ROWS), -np.inf, np.float32), 1)
 
 
 def causal_attention(q, k, v):
@@ -80,7 +82,8 @@ def causal_attention(q, k, v):
         stop = min(start + ATTENTION_ROWS, n)
         scores = q[start:stop] @ k[:stop].T
         scores /= scale
-        scores += np.triu(np.full(scores.shape, -np.inf, dtype=np.float32), start + 1)
+        size = stop - start
+        scores[:, start:] += _CAUSAL_MASK[:size, :size]
         scores -= scores.max(axis=1, keepdims=True)
         np.exp(scores, out=scores)
         scores /= scores.sum(axis=1, keepdims=True)
