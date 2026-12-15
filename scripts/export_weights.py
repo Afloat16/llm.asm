@@ -291,6 +291,11 @@ def is_plain_file_name(name) -> bool:
             and name == os.path.basename(name))
 
 
+def require_finite(values: np.ndarray, name: str):
+    if not np.isfinite(values).all():
+        raise ExportError(f"{name} must contain only finite values")
+
+
 def quantize_matrix_q8_0_row_split(w: np.ndarray, scale_dtype: str = "fp16") -> bytes:
     """Quantize [M, K] float32 matrix into per-row split Q8_0 bytes."""
     assert w.ndim == 2
@@ -298,10 +303,13 @@ def quantize_matrix_q8_0_row_split(w: np.ndarray, scale_dtype: str = "fp16") -> 
     assert K % 32 == 0, f"K={K} must be a multiple of 32"
     nb = K // 32
     blocks = w.reshape(M, nb, 32).astype(np.float32, copy=False)
+    require_finite(blocks, "Q8_0 weights")
     amax = np.max(np.abs(blocks), axis=2)  # [M, nb]
     scale_f32 = np.where(amax > 0.0, amax / np.float32(127.0), np.float32(0.0)).astype(np.float32)
     if scale_dtype == "fp16":
-        scale_f16 = scale_f32.astype(np.float16)
+        with np.errstate(over="ignore"):
+            scale_f16 = scale_f32.astype(np.float16)
+        require_finite(scale_f16, "Q8_0 FP16 scales")
         scale_eff = scale_f16.astype(np.float32)
         inv_scale = np.where(scale_eff > 0.0, np.float32(1.0) / scale_eff, np.float32(0.0)).astype(np.float32)
         q = np.clip(np.rint(blocks * inv_scale[:, :, None]), -127, 127).astype(np.int8)
@@ -329,6 +337,7 @@ def _quantize_q4_0_rows(w: np.ndarray, search: str, imp=None) -> bytes:
     M, K = w.shape
     nb = K // 32
     x = w.reshape(M, nb, 32).astype(np.float32, copy=False)
+    require_finite(x, "Q4_0 weights")
     idx = np.argmax(np.abs(x), axis=2)[:, :, None]
     m = np.take_along_axis(x, idx, axis=2)  # signed max-abs value per block [M, nb, 1]
     safe_m = np.where(m == 0.0, np.float32(1.0), m)
@@ -359,7 +368,9 @@ def _quantize_q4_0_rows(w: np.ndarray, search: str, imp=None) -> bytes:
             better = score > best_score
             best_d = np.where(better, d, best_d)
             best_score = np.where(better, score, best_score)
-    d16 = np.where(m[:, :, 0] == 0.0, 0.0, best_d).astype(np.float16)
+    with np.errstate(over="ignore"):
+        d16 = np.where(m[:, :, 0] == 0.0, 0.0, best_d).astype(np.float16)
+    require_finite(d16, "Q4_0 FP16 scales")
     d_eff = d16.astype(np.float32)
     inv = np.where(d_eff != 0.0, np.float32(1.0) / np.where(d_eff == 0.0, 1.0, d_eff), 0.0).astype(np.float32)
     q = np.clip(np.rint(x * inv[:, :, None]), -8, 7).astype(np.int16)
@@ -376,7 +387,9 @@ def quantize_matrix_q4_0_row_split(w: np.ndarray, search: str = "rmse", imp=None
     assert K % 64 == 0, f"K={K} must be a multiple of 64 for Q4_0"
     if imp is not None:
         assert imp.shape == (K,), f"imatrix shape {imp.shape} != ({K},)"
-        imp = np.maximum(imp.astype(np.float32), np.float32(1e-10))
+        imp = imp.astype(np.float32)
+        require_finite(imp, "Q4_0 importance")
+        imp = np.maximum(imp, np.float32(1e-10))
     rows = max(1, CHUNK_ELEMS // K)
     out = b"".join(_quantize_q4_0_rows(w[r : r + rows], search, imp) for r in range(0, M, rows))
     assert len(out) == M * (K // 2 + K // 16)
@@ -678,6 +691,7 @@ def _quantize_q4k_rows(w: np.ndarray, imp=None) -> bytes:
     M, K = w.shape
     nsb = K // 256
     x = w.reshape(M, nsb, 8, 32).astype(np.float32, copy=False)
+    require_finite(x, "Q4_K weights")
     if imp is not None:
         sigma2 = np.mean(x * x, axis=(1, 2, 3), keepdims=True)
         wts = imp.reshape(1, nsb, 8, 32).astype(np.float32) * np.sqrt(sigma2 + x * x)
@@ -685,8 +699,11 @@ def _quantize_q4k_rows(w: np.ndarray, imp=None) -> bytes:
         av = np.sqrt(np.mean(x * x, axis=-1, keepdims=True))
         wts = av + np.abs(x)
     sc, mn = _qkx_search(x, wts)                       # [M, nsb, 8]
-    d = (np.max(sc, axis=-1) / 63.0).astype(np.float16)    # [M, nsb]
-    dm = (np.max(mn, axis=-1) / 63.0).astype(np.float16)
+    with np.errstate(over="ignore"):
+        d = (np.max(sc, axis=-1) / 63.0).astype(np.float16)    # [M, nsb]
+        dm = (np.max(mn, axis=-1) / 63.0).astype(np.float16)
+    require_finite(d, "Q4_K FP16 scales")
+    require_finite(dm, "Q4_K FP16 minimum scales")
     df, dmf = d.astype(np.float32)[..., None], dm.astype(np.float32)[..., None]
     scq = np.clip(np.rint(sc / np.where(df > 0, df, 1.0)), 0, 63).astype(np.uint32)
     mnq = np.clip(np.rint(mn / np.where(dmf > 0, dmf, 1.0)), 0, 63).astype(np.uint32)
@@ -711,7 +728,9 @@ def quantize_matrix_q4k_row_split(w: np.ndarray, imp=None) -> bytes:
     assert K % 256 == 0, f"K={K} must be a multiple of 256 for Q4_K"
     if imp is not None:
         assert imp.shape == (K,), f"imatrix shape {imp.shape} != ({K},)"
-        imp = np.maximum(imp.astype(np.float32), np.float32(1e-10))
+        imp = imp.astype(np.float32)
+        require_finite(imp, "Q4_K importance")
+        imp = np.maximum(imp, np.float32(1e-10))
     rows = max(1, Q4K_CHUNK_ELEMS // K)
     out = b"".join(_quantize_q4k_rows(w[r : r + rows], imp) for r in range(0, M, rows))
     assert len(out) == M * (K // 2 + K // 16)
