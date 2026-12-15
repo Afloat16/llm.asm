@@ -201,10 +201,14 @@ class AsmBinModel:
         # Bound the FP32 expansion even for a full vocabulary projection.
         rows = max(1, (1 << 20) // K)
         result = np.empty(M, dtype=np.float32)
+        weights = np.empty((min(rows, M), nb, 32), dtype=np.float32)
+        products = np.empty(weights.shape[:2], dtype=np.float32)
         for start in range(0, M, rows):
             chunk = slice(start, min(M, start + rows))
-            wb = wq[chunk].reshape(-1, nb, 32).astype(np.float32)
-            dots = np.einsum("mnb,nb->mn", wb, xb, optimize=True)
+            count = chunk.stop - start
+            wb, dots = weights[:count], products[:count]
+            wb[:] = wq[chunk].reshape(count, nb, 32)
+            np.einsum("mnb,nb->mn", wb, xb, optimize=True, out=dots)
             dots *= ws[chunk]
             np.sum(dots, axis=1, dtype=np.float32, out=result[chunk])
         return result
