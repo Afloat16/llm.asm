@@ -15,7 +15,7 @@ class AttentionTests(unittest.TestCase):
             scores = (q @ k.T) / np.float32(np.sqrt(32)) + mask
             probabilities = np.exp(scores - scores.max(axis=1, keepdims=True))
             probabilities /= probabilities.sum(axis=1, keepdims=True)
-            actual = causal_attention(q, k, v, mask)
+            actual = causal_attention(q, k, v)
             np.testing.assert_allclose(actual, probabilities @ v, rtol=1e-5, atol=2e-6)
             np.testing.assert_array_equal(actual[0], v[0])
 

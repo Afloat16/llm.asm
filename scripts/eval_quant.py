@@ -68,16 +68,24 @@ def make_fq(kind, imatrix=None):
     return f
 
 
-def causal_attention(q, k, v, mask):
+ATTENTION_ROWS = 128
+
+
+def causal_attention(q, k, v):
     """Causal attention for a single query head and its associated KV head."""
     n, hd = q.shape
-    scores = q @ k.T
-    scores /= np.float32(np.sqrt(hd))
-    scores += mask
-    scores -= scores.max(axis=1, keepdims=True)
-    np.exp(scores, out=scores)
-    scores /= scores.sum(axis=1, keepdims=True)
-    return scores @ v
+    result = np.empty_like(q)
+    scale = np.float32(np.sqrt(hd))
+    for start in range(0, n, ATTENTION_ROWS):
+        stop = min(start + ATTENTION_ROWS, n)
+        scores = q[start:stop] @ k.T
+        scores /= scale
+        scores += np.triu(np.full(scores.shape, -np.inf, dtype=np.float32), start + 1)
+        scores -= scores.max(axis=1, keepdims=True)
+        np.exp(scores, out=scores)
+        scores /= scores.sum(axis=1, keepdims=True)
+        result[start:stop] = scores @ v
+    return result
 
 
 class Bf16Ref:
@@ -133,7 +141,6 @@ class Bf16Ref:
             x1, x2 = x[..., : hd // 2], x[..., hd // 2 :]
             return np.concatenate([x1 * cos - x2 * sin, x2 * cos + x1 * sin], axis=-1)
 
-        mask = np.triu(np.full((N, N), -np.inf, dtype=np.float32), 1)
         for l in range(c["num_hidden_layers"]):
             p = f"model.layers.{l}"
             def W(n, p=p):
@@ -149,7 +156,7 @@ class Bf16Ref:
             att = np.empty((N, H, hd), dtype=np.float32)
             g = H // KV
             for hh in range(H):
-                att[:, hh, :] = causal_attention(q[:, hh], k[:, hh // g], v[:, hh // g], mask)
+                att[:, hh, :] = causal_attention(q[:, hh], k[:, hh // g], v[:, hh // g])
             self._acc(f"{l}.o", att.reshape(N, H * hd))
             h = h + att.reshape(N, H * hd) @ W("self_attn.o_proj").T
             xn = rms(h, W("post_attention_layernorm"))
