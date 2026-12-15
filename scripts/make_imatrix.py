@@ -55,7 +55,7 @@ def main():
         ref.stats = {}
         ntok = 0
         for i, s in enumerate(seqs):
-            ref.logits(s)
+            ref.logits(s, compute_logits=False)
             ntok += len(s)
             print(f"  seq {i + 1}/{len(seqs)}: {len(s)} tokens", flush=True)
         out = {k: (v / ntok).astype(np.float32) for k, v in ref.stats.items()}

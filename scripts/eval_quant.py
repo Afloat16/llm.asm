@@ -97,7 +97,8 @@ class Bf16Ref:
     def t(self, name):
         return self.checkpoint.read_f32(name)
 
-    def logits(self, tokens):
+    def logits(self, tokens, compute_logits=True):
+        """Calibration can stop after collecting projection statistics."""
         c = self.cfg
         D, H, KV, hd = c["hidden_size"], c["num_attention_heads"], c["num_key_value_heads"], c["head_dim"]
         eps, theta = c["rms_norm_eps"], c["rope_theta"]
@@ -150,6 +151,8 @@ class Bf16Ref:
             act = (gt / (1.0 + np.exp(-gt))) * up
             self._acc(f"{l}.down", act)
             h = h + act @ W("mlp.down_proj").T
+        if not compute_logits:
+            return None
         h = rms(h, self.t("model.norm.weight"))
         V = self.checkpoint.shape(embed_name)[0]
         head = "model.embed_tokens.weight" if c.get("tie_word_embeddings", True) else "lm_head.weight"
