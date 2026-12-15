@@ -99,10 +99,9 @@ class AsmBinModel:
             rows, row_stride
         )
         q = raw[:, :cols].view(np.int8)
-        if self.fp16_scales:
-            s = np.ascontiguousarray(raw[:, cols:]).view("<f2").reshape(rows, nb).astype(np.float32)
-        else:
-            s = np.ascontiguousarray(raw[:, cols:]).view("<f4").reshape(rows, nb)
+        # Scales occupy a contiguous suffix within each row. Keep the
+        # row stride and let FP32 dot products promote FP16 scales on use.
+        s = raw[:, cols:].view("<f2" if self.fp16_scales else "<f4")
         return q, s
 
     def _load_weights(self):
