@@ -315,13 +315,10 @@ def quantize_matrix_q8_0_row_split(w: np.ndarray, scale_dtype: str = "fp16") -> 
     np.multiply(blocks, inv_scale[:, :, None], out=work)
     np.rint(work, out=work)
     np.clip(work, -127, 127, out=work)
-    q = work.astype(np.int8)
-    scale_bytes_per_block = stored.itemsize
-    s_bytes = stored.view(np.uint8).reshape(M, nb * scale_bytes_per_block)
-    q_flat = q.reshape(M, K)  # [M, K] int8
-    # Pack each row contiguously: [K int8][nb*scale_bytes_per_block scale bytes]
-    row_packed = np.concatenate([q_flat.view(np.uint8), s_bytes], axis=1)
-    assert row_packed.shape == (M, K + nb * scale_bytes_per_block)
+    # Narrow directly into the code prefix of each output row.
+    row_packed = np.empty((M, K + nb * stored.itemsize), dtype=np.uint8)
+    row_packed[:, :K].view(np.int8)[:] = work.reshape(M, K)
+    row_packed[:, K:] = stored.view(np.uint8).reshape(M, nb * stored.itemsize)
     return row_packed.tobytes()
 
 
