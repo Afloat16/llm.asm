@@ -99,7 +99,10 @@ class Bf16Ref:
 
     def logits(self, tokens):
         c = self.cfg
-        D, H, KV, hd = c["hidden_size"], c["num_attention_heads"], c["num_key_value_heads"], c["head_dim"]
+        D, H, KV = c["hidden_size"], c["num_attention_heads"], c["num_key_value_heads"]
+        hd = c.get("head_dim")
+        if hd is None:
+            hd = D // H
         eps, theta = c["rms_norm_eps"], c["rope_theta"]
         N = len(tokens)
         embed_name = "model.embed_tokens.weight"
