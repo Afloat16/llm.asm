@@ -1317,6 +1317,7 @@ sample_top_p:
     mov     rbx, rcx                    ; &rng_state
     vmovss  [rsp], xmm1                 ; save topp
     mov     [rsp + 8], r9               ; save top_k
+    vmovss  [rsp + 20], xmm0            ; retain temp for overflow recovery
 
     ; Scale logits[i] / temp -> probs[i]
     vmovss  xmm2, [rel f_one]
@@ -1360,6 +1361,35 @@ sample_top_p:
     mov     rsi, r14
     call    softmax_avx2
 
+    ; A finite logit divided by a very small positive temperature may
+    ; overflow before softmax subtracts its maximum. Preserve the fast
+    ; ordinary path, and retry in shifted coordinates if that produced NaN.
+    vmovss  xmm0, [r13]
+    vucomiss xmm0, xmm0
+    jnp     .scaled
+    vmovss  xmm0, [r12]
+    mov     ecx, 1
+.stable_max:
+    cmp     rcx, r14
+    jae     .stable_scale
+    vmaxss  xmm0, xmm0, [r12 + rcx*4]
+    inc     rcx
+    jmp     .stable_max
+.stable_scale:
+    vmovss  xmm1, [rsp + 20]
+    xor     ecx, ecx
+.stable_loop:
+    vmovss  xmm2, [r12 + rcx*4]
+    vsubss  xmm2, xmm2, xmm0
+    vdivss  xmm2, xmm2, xmm1            ; direct divide also handles subnormal temp
+    vmovss  [r13 + rcx*4], xmm2
+    inc     rcx
+    cmp     rcx, r14
+    jb      .stable_loop
+    mov     rdi, r13
+    mov     rsi, r14
+    call    softmax_avx2
+.scaled:
     ; Optional top-k: keep tokens with p >= k-th largest (ties may keep a few extra)
     mov     r9, [rsp + 8]
     test    r9, r9
