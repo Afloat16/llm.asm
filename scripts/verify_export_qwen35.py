@@ -51,6 +51,7 @@ check(not any(hdr[216:256]), "reserved header bytes 216..255 nonzero")
 cfg = json.load(open(os.path.join(hf_dir, "config.json")))
 cfgj = cfg.get("text_config", cfg)
 tied = bool(cfg.get("tie_word_embeddings", cfgj.get("tie_word_embeddings", True)))  # as export_weights.py
+gate = bool(cfgj.get("attn_output_gate", True))
 Hk, Hv = cfgj["linear_num_key_heads"], cfgj["linear_num_value_heads"]
 Dk, Dv = cfgj["linear_key_head_dim"], cfgj["linear_value_head_dim"]
 ck = Checkpoint(hf_dir)
@@ -65,7 +66,7 @@ check((dim, ff, L, nh, nkv, hd) == (cfgj["hidden_size"], cfgj["intermediate_size
 types = cfgj["layer_types"]
 check(H["type_mask"] == sum(1 << l for l, t in enumerate(types) if t == "linear_attention"), "layer_type_mask")
 rot = int(cfgj["head_dim"] * cfgj.get("rope_parameters", {}).get("partial_rotary_factor", 1.0))
-check(H["rot"] == rot and H["flags2"] & ~4 == 3 and H["conv_k"] == cfgj["linear_conv_kernel_dim"]
+check(H["rot"] == rot and H["flags2"] & ~4 == (2 | int(gate)) and H["conv_k"] == cfgj["linear_conv_kernel_dim"]
       and (H["n_lk"], H["n_lv"], H["lk"], H["lv"]) == (Hk, Hv, Dk, Dv), "linear/rotary header fields vs config")
 check(H["flags"] & 4 and bool(H["flags"] & 1) == tied and (H["off_lm_head"] == 0) == tied,
       f"flags fp16 scales, tied flag and lm_head offset vs tie_word_embeddings={tied}")
@@ -174,14 +175,17 @@ for l in range(L):
     q8_compare("mlp_down", s[5], lambda a, b: hf(p + "mlp.down_proj.weight", a, b), dim, ff, f"L{l}.down", q4(5))
     if not lin:
         a = p + "self_attn."
-        qg = hf(a + "q_proj.weight").reshape(nh, 2, hd, dim)  # HF per-head [q_h | gate_h]
-        qrows, grows = qg[:, 0].reshape(nh * hd, dim), qg[:, 1].reshape(nh * hd, dim)
+        qrows = hf(a + "q_proj.weight")
+        if gate:
+            qg = qrows.reshape(nh, 2, hd, dim)  # HF per-head [q_h | gate_h]
+            qrows, grows = qg[:, 0].reshape(nh * hd, dim), qg[:, 1].reshape(nh * hd, dim)
         QD, KD = nh * hd, nkv * hd
         r2 = rb(2, dim)
         q8_compare("attn_q", s[2], lambda x, y: qrows[x:y], QD, dim, f"L{l}.q", q4(2))
         q8_compare("attn_k", s[2] + QD * r2, lambda x, y: hf(a + "k_proj.weight", x, y), KD, dim, f"L{l}.k", q4(2))
         q8_compare("attn_v", s[2] + (QD + KD) * r2, lambda x, y: hf(a + "v_proj.weight", x, y), KD, dim, f"L{l}.v", q4(2))
-        q8_compare("attn_gate", s[2] + (QD + 2 * KD) * r2, lambda x, y: grows[x:y], QD, dim, f"L{l}.gate_out", q4(2))
+        if gate:
+            q8_compare("attn_gate", s[2] + (QD + 2 * KD) * r2, lambda x, y: grows[x:y], QD, dim, f"L{l}.gate_out", q4(2))
         q8_compare("attn_o", s[3], lambda x, y: hf(a + "o_proj.weight", x, y), dim, nh * hd, f"L{l}.o", q4(3))
         f32_compare("q/k_norm(1+w)", s[6], hf(a + "q_norm.weight") + 1.0, f"L{l}.q_norm")
         f32_compare("q/k_norm(1+w)", s[7], hf(a + "k_norm.weight") + 1.0, f"L{l}.k_norm")
