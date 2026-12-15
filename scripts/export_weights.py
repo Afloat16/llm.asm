@@ -645,9 +645,9 @@ def _qkx_search(x, wts, nmax=15, rmin=-1.0, rdelta=0.1, nstep=20):
     xmax = np.max(x, axis=-1, keepdims=True)
     rng = np.where(xmax - xmin > 0, xmax - xmin, 1.0)
     centered = x - xmin
-    wx = wts * x
+    work = np.empty_like(centered)
     sw = np.sum(wts, axis=-1, keepdims=True)
-    sx = np.sum(wx, axis=-1, keepdims=True)
+    sx = np.sum(np.multiply(wts, x, out=work), axis=-1, keepdims=True)
     best_s = (rng / nmax)
     best_m = xmin
     # Reuse the initial code array for every search step.
@@ -660,10 +660,14 @@ def _qkx_search(x, wts, nmax=15, rmin=-1.0, rdelta=0.1, nstep=20):
         np.multiply(iscale, centered, out=q)
         np.rint(q, out=q)
         np.clip(q, 0, nmax, out=q)
-        wl = wts * q
-        sl = np.sum(wl, axis=-1, keepdims=True)
-        sl2 = np.sum(wl * q, axis=-1, keepdims=True)
-        sxl = np.sum(wx * q, axis=-1, keepdims=True)
+        np.multiply(wts, q, out=work)
+        sl = np.sum(work, axis=-1, keepdims=True)
+        work *= q
+        sl2 = np.sum(work, axis=-1, keepdims=True)
+        # Preserve (weight * x) * q rounding, including weighted searches.
+        np.multiply(wts, x, out=work)
+        work *= q
+        sxl = np.sum(work, axis=-1, keepdims=True)
         D = sw * sl2 - sl * sl
         ok = D > 0
         Ds = np.where(ok, D, 1.0)
