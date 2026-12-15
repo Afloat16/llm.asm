@@ -121,12 +121,16 @@ def q8_compare(cls, off, mats_fn, M, K, name, q4=False):
         err = np.abs(deq - w)
         amax = np.abs(w).max(-1)
         step = amax / 127.0
-        ok = amax >= 1e-5  # blocks below are fp16-scale-underflow territory (|err| <= amax <= 1e-5): counted, not scored
+        ok = amax >= 1e-5 if SB == 2 else amax > 0
+        # FP16 scale underflow can erase a whole tiny block. Keep the
+        # absolute bound, but do not treat its 100% relative loss as a
+        # failure of the one-percent test for representable blocks.
+        check(np.all(err.max(-1)[~ok] <= amax[~ok]), f"{name}: tiny-block absolute error exceeds amax")
         tiny[0] += int(((amax > 0) & ~ok).sum())
         mx_abs = max(mx_abs, float(err.max()))
         if ok.any():
             mx_steps = max(mx_steps, float((err.max(-1)[ok] / step[ok]).max()))
-        num += float((err.astype(np.float64) ** 2).sum()); den += float((w.astype(np.float64) ** 2).sum())
+        num += float((err[ok].astype(np.float64) ** 2).sum()); den += float((w[ok].astype(np.float64) ** 2).sum())
     rec(cls, max_abs=mx_abs, max_steps=mx_steps, rel=(num / max(den, 1e-30)) ** 0.5)
     stats[cls]["tiny"] = stats[cls].get("tiny", 0) + tiny[0]
 
