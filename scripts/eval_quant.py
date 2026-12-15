@@ -17,6 +17,7 @@ usage: scripts/eval_quant.py --bf16-dir models/qwen3-0.6b-bf16 \
          --texts scripts/eval_texts/*.txt
 """
 import argparse
+from collections import Counter
 import json
 import os
 import re
@@ -187,6 +188,18 @@ def log_softmax(x):
     return x - m - np.log(np.exp(x - m).sum(axis=-1, keepdims=True))
 
 
+def model_labels(paths):
+    """Keep short names when unique, otherwise retain the model's full path."""
+    normalized = [os.path.abspath(path) for path in paths]
+    if len(set(normalized)) != len(paths):
+        raise ValueError("--models must refer to distinct paths")
+    basenames = [os.path.basename(path) for path in normalized]
+    counts = Counter(basenames)
+    reserved = {"bf16-ref", "text", "tokens"}
+    return [name if counts[name] == 1 and name not in reserved else path
+            for name, path in zip(basenames, normalized)]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bf16-dir", required=True)
@@ -199,11 +212,15 @@ def main():
                     help="reference uses quantize-dequantized projections (kernel exactness check)")
     ap.add_argument("--ref-imatrix", help="imatrix .npz used for --ref-fake-quant (as export --imatrix)")
     a = ap.parse_args()
+    try:
+        labels = model_labels(a.models)
+    except ValueError as e:
+        ap.error(str(e))
 
     np.seterr(over="ignore")
     with Bf16Ref(a.bf16_dir, a.ref_fake_quant, a.ref_imatrix) as ref:
         vocab = ref.cfg["vocab_size"]
-        names = ["bf16-ref"] + [os.path.basename(m) for m in a.models]
+        names = ["bf16-ref"] + labels
         tot = {n: {"nll": 0.0, "kl_ref": 0.0, "top1_ref": 0, "kl_first": 0.0, "top1_first": 0} for n in names}
         npred = 0
         per_text = []
@@ -212,8 +229,8 @@ def main():
             toks = tokenize(a.bin, a.models[0], text)
             tgt = np.asarray(toks[1:])
             lps = {"bf16-ref": log_softmax(ref.logits(toks))[:-1]}
-            for m in a.models:
-                lps[os.path.basename(m)] = log_softmax(asm_logits(a.bin, m, toks, a.threads, vocab))[:-1]
+            for m, label in zip(a.models, labels):
+                lps[label] = log_softmax(asm_logits(a.bin, m, toks, a.threads, vocab))[:-1]
             n = len(tgt)
             npred += n
             lr = lps["bf16-ref"]
