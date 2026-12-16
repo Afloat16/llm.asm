@@ -31,3 +31,10 @@ class RowTests(unittest.TestCase):
         self.path.write_bytes(self.path.read_bytes()[:-6])
         with self.assertRaisesRegex(ExportError, "tensor x: short read"):
             self.ck.read_rows_f32("x", 0, 2)
+
+    def test_stride_overflow(self):
+        self.write([2, 274177, 67280421310721])
+        ck = Checkpoint(str(self.path.parent))
+        self.addCleanup(ck.close)
+        with self.assertRaisesRegex(ExportError, "data size"):
+            ck.read_rows_f32("x", 0, 1)
