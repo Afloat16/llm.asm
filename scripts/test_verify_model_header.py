@@ -72,3 +72,10 @@ class CorruptionTests(unittest.TestCase):
         table = struct.unpack_from("<Q", self.data, 128)[0]
         self.data[table] = 3
         self.verify("layer 0 type vs config")
+
+    def test_tensor_inside_tokenizer(self):
+        final = struct.unpack_from("<Q", self.data, 96)[0]
+        target = self.tb + self.ht + 1024
+        self.data[target:target + 512] = self.data[final:final + 512]
+        struct.pack_into("<Q", self.data, 96, target)
+        self.verify("overlap tokenizer")

@@ -107,7 +107,7 @@ for l in sorted({0, types.index("full_attention") if "full_attention" in types e
         print(f"   slot {i:2d} {nm:20s} off={d[2 + i]:>12,}  mod64={d[2 + i] % 64}")
 
 # ---- region bookkeeping (alignment / in-file / no overlap)
-regions = []
+regions = [(0, 256, "header"), (table, table + len(tab), "descriptors")]
 def reg(name, off, n):
     check(off % 64 == 0, f"{name}: off {off} not 64-aligned")
     check(0 < off and off + n <= fsize, f"{name}: [{off},{off + n}) outside file")
@@ -265,8 +265,6 @@ print(f"\ntokenizer: id bytes OK, {len(ranks)} merge lookups via Fibonacci probe
 # ---- overlap check
 regions.sort()
 for (a0, a1, an), (b0, b1, bn) in zip(regions, regions[1:]):
-    if bn == "tokenizer" or an == "tokenizer":
-        continue
     check(a1 <= b0, f"overlap {an} [{a0},{a1}) vs {bn} [{b0},{b1})")
 
 print(f"\nfile size {fsize:,} B ({fsize / 2**30:.3f} GiB); regions checked {len(regions)}")
