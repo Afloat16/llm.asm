@@ -10,6 +10,7 @@ Tensors are copied byte-for-byte in chunks (low RAM); the header is rebuilt with
 fresh data offsets. On success, the output file is replaced atomically. An
 output symlink is followed to its target.
 """
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -134,17 +135,18 @@ def main() -> int:
         with open(tmp_path, "wb") as out:
             out.write(struct.pack("<Q", len(hb)))
             out.write(hb)
-            for _, meta, path, base in tensors:
-                start, end = meta["data_offsets"]
+            for path, group in groupby(tensors, key=lambda entry: entry[2]):
                 with open(path, "rb") as f:
-                    f.seek(base + start)
-                    left = end - start
-                    while left:
-                        buf = f.read(min(left, CHUNK))
-                        if not buf:
-                            raise EOFError(f"truncated shard: {path}")
-                        out.write(buf)
-                        left -= len(buf)
+                    for _, meta, _, base in group:
+                        start, end = meta["data_offsets"]
+                        f.seek(base + start)
+                        left = end - start
+                        while left:
+                            buf = f.read(min(left, CHUNK))
+                            if not buf:
+                                raise EOFError(f"truncated shard: {path}")
+                            out.write(buf)
+                            left -= len(buf)
             if existing is not None:
                 os.chmod(tmp_path, existing.st_mode & 0o777)
             out.flush()
