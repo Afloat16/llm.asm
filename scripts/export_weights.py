@@ -441,19 +441,26 @@ def build_tokenizer_blob(tok_json_path: str, vocab_size: int, tok_cfg_path: str 
     b2u = bytes_to_unicode()
     u2b = {v: k for k, v in b2u.items()}
 
+    def checked_id(tid, source):
+        if type(tid) is not int or not 0 <= tid < vocab_size:
+            raise ExportError(f"{source}: expected token id in [0, {vocab_size}), got {tid!r}")
+        return tid
+
     tok_raw = [b""] * vocab_size
     for piece, tid in vocab.items():
-        if tid < vocab_size:
-            tok_raw[tid] = bytes(u2b[ch] for ch in piece)
+        tok_raw[checked_id(tid, "vocab")] = bytes(u2b[ch] for ch in piece)
     for at in added_tokens:
-        tid = at["id"]
-        if tid < vocab_size:
-            tok_raw[tid] = at["content"].encode("utf-8")
-    if tok_cfg_path and os.path.exists(tok_cfg_path):  # extra specials only in tokenizer_config.json (never overrides)
+        tok_raw[checked_id(at["id"], "added_tokens")] = at["content"].encode("utf-8")
+    if tok_cfg_path and os.path.exists(tok_cfg_path):  # extra specials never override existing pieces
         with open(tok_cfg_path, "r", encoding="utf-8") as f:
             for k, v in json.load(f).get("added_tokens_decoder", {}).items():
-                if int(k) < vocab_size and not tok_raw[int(k)]:
-                    tok_raw[int(k)] = v["content"].encode("utf-8")
+                try:
+                    tid = int(k)
+                except ValueError as exc:
+                    raise ExportError(f"added_tokens_decoder: invalid token id {k!r}") from exc
+                checked_id(tid, "added_tokens_decoder")
+                if not tok_raw[tid]:
+                    tok_raw[tid] = v["content"].encode("utf-8")
 
     return pack_tokenizer_blob(vocab, merges, tok_raw)
 

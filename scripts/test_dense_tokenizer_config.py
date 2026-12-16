@@ -13,6 +13,27 @@ from verify_ref import AsmBinModel
 
 
 class DenseAddedTokenTests(unittest.TestCase):
+    def test_invalid_ids_cannot_alias_or_escape_the_embedding_table(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "tokenizer.json"
+            config = Path(td) / "tokenizer_config.json"
+            size = fixture.VOCAB_SIZE
+            for source in ("vocab", "added_tokens", "added_tokens_decoder"):
+                for tid in (-1, size):
+                    with self.subTest(source=source, tid=tid):
+                        data = fixture.make_tokenizer()
+                        decoder = {}
+                        if source == "vocab":
+                            data["model"]["vocab"]["a"] = tid
+                        elif source == "added_tokens":
+                            data["added_tokens"][0]["id"] = tid
+                        else:
+                            decoder[str(tid)] = {"content": "bad"}
+                        path.write_text(json.dumps(data))
+                        config.write_text(json.dumps({"added_tokens_decoder": decoder}))
+                        with self.assertRaisesRegex(ew.ExportError, source):
+                            ew.build_tokenizer_blob(str(path), size, str(config))
+
     def test_extra_specials_survive_dense_export(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
