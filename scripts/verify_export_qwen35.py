@@ -105,6 +105,11 @@ def rec(cls, **kw):
     if "exact" in kw:
         s["exact"] &= kw["exact"]
 
+def absolute_error(deq, expected):
+    # Both dequantizers return private float32 storage, dead after this comparison.
+    np.subtract(deq, expected, out=deq)
+    return np.abs(deq, out=deq)
+
 def q8_compare(cls, off, mats_fn, M, K, name, q4=False):
     """mats_fn(r0, r1) -> expected f32 [r1-r0, K] for rows of the stored matrix (after layout transform)."""
     if q4:
@@ -119,7 +124,7 @@ def q8_compare(cls, off, mats_fn, M, K, name, q4=False):
         sc = raw[:, K:].copy().view("<f2" if SB == 2 else "<f4").astype(np.float32).reshape(r1 - r0, nb)
         deq = q * sc[:, :, None]
         w = mats_fn(r0, r1).reshape(r1 - r0, nb, 32)
-        err = np.abs(deq - w)
+        err = absolute_error(deq, w)
         amax = np.abs(w).max(-1)
         step = amax / 127.0
         ok = amax >= 1e-5 if SB == 2 else amax > 0
@@ -142,7 +147,7 @@ def q4_compare(cls, off, mats_fn, M, K, name):
         r1 = min(M, r0 + 4096)
         deq = dequantize_q4_0_rows(bytes(mm[off + r0 * rowb4(K): off + r1 * rowb4(K)]), r1 - r0, K)
         w = mats_fn(r0, r1).reshape(r1 - r0, K)
-        err = np.abs(deq - w)
+        err = absolute_error(deq, w)
         mx_abs = max(mx_abs, float(err.max()))
         num += float((err.astype(np.float64) ** 2).sum()); den += float((w.astype(np.float64) ** 2).sum())
     rec(cls, max_abs=mx_abs, rel=(num / max(den, 1e-30)) ** 0.5)
