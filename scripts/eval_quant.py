@@ -224,7 +224,11 @@ def asm_logits(binp, model, tokens, threads, vocab):
 def log_softmax(x):
     x = x.astype(np.float64)
     x -= x.max(axis=-1, keepdims=True)
-    x -= np.log(np.exp(x).sum(axis=-1, keepdims=True))
+    # Keep the temporary exponentials to one tile, even for full-vocabulary logits.
+    rows = np.atleast_2d(x)
+    for start in range(0, len(rows), 16):
+        tile = rows[start:start + 16]
+        tile -= np.log(np.exp(tile).sum(axis=-1, keepdims=True))
     return x
 
 

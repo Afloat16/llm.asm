@@ -13,6 +13,16 @@ import eval_quant as eq
 
 
 class StreamTests(unittest.TestCase):
+    def test_log_softmax_limits_exponential_workspace(self):
+        logits = np.random.default_rng(37).normal(size=(35, 513)).astype(np.float32)
+        shifted = logits.astype(np.float64) - logits.max(axis=1, keepdims=True)
+        expected = shifted - np.log(np.exp(shifted).sum(axis=1, keepdims=True))
+        with patch.object(eq.np, "exp", wraps=np.exp) as exponential:
+            result = eq.log_softmax(logits)
+        np.testing.assert_array_equal(result, expected)
+        np.testing.assert_array_equal(eq.log_softmax(logits[0]), expected[0])
+        self.assertLessEqual(max(len(call.args[0]) for call in exponential.call_args_list), 16)
+
     def test_multiple_models_and_partial_tile(self):
         rng = np.random.default_rng(97)
         arrays = rng.normal(size=(6, 36, 7)).astype(np.float32)
