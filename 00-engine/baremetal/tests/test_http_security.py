@@ -228,6 +228,43 @@ class HttpSecurity(unittest.TestCase):
             _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=body), 200, "role")
             self.assertEqual(json.loads(reply)["choices"][0]["message"]["content"], f"r={code}", role)
 
+    def echoed(self, extra):
+        _, reply = self.chat(extra, 200, "q-echo")
+        return json.loads(reply)["choices"][0]["message"]["content"]
+
+    def test_sampling_policy(self):
+        subprocess.run([BIN, "sampling"], check=True, timeout=2)
+
+    def test_sampling_fields(self):
+        unset = "t=4294967295 p=4294967295 k=0 s=0 seed="
+        self.assertTrue(self.echoed(b'"user":"x"').startswith(unset))
+        self.assertEqual(self.echoed(b'"temperature":0.7,"top_p":0.95,"top_k":40,"seed":42'),
+                         "t=700 p=950 k=40 s=1 seed=42")
+        self.assertEqual(self.echoed(b'"temperature": 2 , "top_p":1.0,"top_k":1,"seed":0'),
+                         "t=2000 p=1000 k=1 s=1 seed=0")
+        self.assertEqual(self.echoed(b'"temperature":0,"top_p":0,"top_k":1000'),
+                         "t=0 p=0 k=1000 s=0 seed=0")
+        self.assertTrue(self.echoed(b'"temperature":0.12345,"seed":null').startswith("t=123 p=4294967295 k=0 s=0"))
+        # OpenAI clients may send null for temperature/top_p/top_k or top_k: 0 (all keep defaults)
+        self.assertTrue(self.echoed(b'"temperature":null,"top_p":null,"top_k":null,"seed":null').startswith(unset))
+        self.assertTrue(self.echoed(b'"temperature":0.7,"temperature":null,"top_k":0').startswith(unset))
+        self.assertEqual(self.echoed(b'"seed":-42'),
+                         f"t=4294967295 p=4294967295 k=0 s=1 seed={2**64 - 42}")
+        for bad in (b'"temperature":2.001', b'"temperature":2.0001', b'"temperature":-0.5',
+                    b'"temperature":4294967.296', b'"temperature":"hot"', b'"temperature":1e-1',
+                    b'"temperature":nullx', b'"top_p":1.5', b'"top_p":1.0001',
+                    b'"top_p":4294967.296', b'"top_p":-1', b'"top_p":null1',
+                    b'"top_k":1001', b'"top_k":4294968.296', b'"top_k":2.5',
+                    b'"top_k":5.0001', b'"top_k":0.5', b'"top_k":-3', b'"top_k":nullx',
+                    b'"seed":"abc"', b'"seed":true', b'"seed":1.5', b'"seed":-'):
+            _, reply = self.chat(bad, 400, "q-echo")
+            self.assertIn("parameter", json.loads(reply)["error"]["message"], bad)
+        # a body without messages is still reported as before
+        body = b'{"temperature":0.5}'
+        field = b"Content-Length: " + str(len(body)).encode()
+        _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=body), 400, "q-echo")
+        self.assertIn("JSON", json.loads(reply)["error"]["message"])
+
     def test_nonstream_buffer_exhaustion_sets_length_and_stops(self):
         field = b"Content-Length: " + str(len(MESSAGES)).encode()
         _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=MESSAGES), 200, "buf")

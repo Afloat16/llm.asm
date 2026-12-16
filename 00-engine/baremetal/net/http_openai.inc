@@ -26,6 +26,12 @@
 %define HREQ_MAX_TOKENS     16
 %define HREQ_STREAM_CB      24
 %define HREQ_CB_CTX         32
+; Sampling for this request only; fields the caller left out keep the console's setting.
+%define HREQ_TEMP_MILLI     40          ; dd temperature * 1000, -1 = not given
+%define HREQ_TOP_P_MILLI    44          ; dd top_p * 1000, -1 = not given
+%define HREQ_TOP_K          48          ; dd top_k, 0 = not given
+%define HREQ_SEED_SET       52          ; dd 1 = HREQ_SEED given
+%define HREQ_SEED           56          ; dq seed
 
 ; Output stats struct filled by bm_http_generate:
 %define HSTAT_PROMPT_TOKS   0
@@ -907,6 +913,80 @@ json_skip_value:
     xor eax,eax
     ret
 
+; json_parse_milli(rsi=ptr, r15=end) -> eax = value * 1000 (fraction truncated to three
+; places), r9d = 1 if any non-zero fractional digit was truncated beyond three places,
+; rsi = after the number. eax = -1 for anything but a plain non-negative decimal
+; (no sign, no exponent). The whole part saturates at 1,000,000.
+json_parse_milli:
+    call json_skip_ws
+    xor eax,eax
+    xor ecx,ecx                         ; digits seen
+    xor r9d,r9d                         ; non-zero digit beyond thousandths
+.whole:
+    cmp rsi,r15
+    jae .scaled
+    movzx edx,byte [rsi]
+    sub edx,'0'
+    cmp edx,9
+    ja .scaled
+    inc ecx
+    inc rsi
+    cmp eax,100000                      ; saturate before *10 so *1000 never wraps 32 bits
+    jae .whole_sat
+    imul eax,eax,10
+    add eax,edx
+    jmp .whole
+.whole_sat:
+    mov eax,1000000
+    jmp .whole
+.scaled:
+    imul eax,eax,1000
+    cmp rsi,r15
+    jae .end
+    cmp byte [rsi],'.'
+    jne .end
+    inc rsi
+    mov r8d,100
+.frac:
+    cmp rsi,r15
+    jae .end
+    movzx edx,byte [rsi]
+    sub edx,'0'
+    cmp edx,9
+    ja .end
+    inc ecx
+    inc rsi
+    test r8d,r8d
+    jnz .frac_add
+    test edx,edx
+    jz .frac
+    mov r9d,1                           ; non-zero digit past 3 decimal places
+    jmp .frac
+.frac_add:
+    imul edx,r8d
+    add eax,edx
+    push rax
+    mov eax,r8d
+    xor edx,edx
+    mov r8d,10
+    div r8d
+    mov r8d,eax
+    pop rax
+    jmp .frac
+.end:
+    test ecx,ecx
+    jz .bad
+    cmp rsi,r15
+    jae .ret
+    mov dl,[rsi]
+    or dl,32
+    cmp dl,'e'
+    jne .ret
+.bad:
+    mov eax,-1
+.ret:
+    ret
+
 ; json_parse_int(rsi=ptr, r15=end) -> rax=val, rsi=after_digits
 json_parse_int:
     call json_skip_ws
@@ -934,8 +1014,9 @@ json_parse_int:
 ; http_parse_chat_json(rdi=body, rsi=body_len) -> eax = 1 ok / 0 bad
 ; Extracts: http_req_stream (0/1), http_req_max_tokens (1..4096),
 ;           http_msgs[0..http_req_msg_count) with unescaped content,
-;           stop (a string or up to 4, each up to 63 bytes),
-;           stream_options.include_usage, n (only 1 is accepted).
+;           temperature (0..2 or null), top_p (0..1 or null), top_k (0..1000 or null),
+;           seed (int or null), stop (a string or up to 4, each up to 63 bytes),
+;           stream_options.include_usage, n (only 1 or null is accepted).
 ; A known field with a value out of range fails with http_req_bad_param = 1.
 ; ----------------------------------------------------------------------------
 http_parse_chat_json:
@@ -949,6 +1030,10 @@ http_parse_chat_json:
     mov byte [http_req_stream],0
     mov qword [http_req_max_tokens],1024
     mov qword [http_req_msg_count],0
+    mov dword [http_req_temp],-1
+    mov dword [http_req_top_p],-1
+    mov dword [http_req_top_k],0
+    mov byte [http_req_seed_set],0
     mov byte [http_req_bad_param],0
     mov dword [http_stop_cnt],0
     mov byte [http_req_usage],0
@@ -1027,7 +1112,7 @@ http_parse_chat_json:
 .is_mt:
     pop rsi
     test eax,eax
-    jz .chk_stop
+    jz .chk_temp
     call json_parse_int
     cmp rax,1
     jae .mt_lo
@@ -1050,6 +1135,100 @@ http_parse_chat_json:
     pop rsi
     test eax,eax
 %endmacro
+.chk_temp:
+    JSON_KEY_IS k_jk_temperature
+    jz .chk_top_p
+    call json_skip_ws
+    cmp rsi,r15
+    jae .fail
+    cmp byte [rsi],'n'                  ; temperature: null -> default
+    jne .temp_num
+    mov dword [http_req_temp],-1
+    jmp .skip_null
+.temp_num:
+    call json_parse_milli
+    cmp eax,2000                        ; 0..2 (unsigned: -1 = not a plain number)
+    ja .bad_param
+    jne .temp_ok
+    test r9d,r9d                        ; reject 2.0001.. > 2.0
+    jnz .bad_param
+.temp_ok:
+    mov [http_req_temp],eax
+    jmp .top_lp
+.chk_top_p:
+    JSON_KEY_IS k_jk_top_p
+    jz .chk_top_k
+    call json_skip_ws
+    cmp rsi,r15
+    jae .fail
+    cmp byte [rsi],'n'                  ; top_p: null -> default
+    jne .top_p_num
+    mov dword [http_req_top_p],-1
+    jmp .skip_null
+.top_p_num:
+    call json_parse_milli
+    cmp eax,1000                        ; 0..1
+    ja .bad_param
+    jne .top_p_ok
+    test r9d,r9d                        ; reject 1.0001.. > 1.0
+    jnz .bad_param
+.top_p_ok:
+    mov [http_req_top_p],eax
+    jmp .top_lp
+.chk_top_k:
+    JSON_KEY_IS k_jk_top_k
+    jz .chk_seed
+    call json_skip_ws
+    cmp rsi,r15
+    jae .fail
+    cmp byte [rsi],'n'                  ; top_k: null -> default
+    jne .top_k_num
+    mov dword [http_req_top_k],0
+    jmp .skip_null
+.top_k_num:
+    call json_parse_milli
+    cmp eax,1000*1000                   ; 0..1000, whole (0 = default)
+    ja .bad_param
+    test r9d,r9d                        ; reject 5.0001.. (non-integer)
+    jnz .bad_param
+    xor edx,edx
+    mov ecx,1000
+    div ecx
+    test edx,edx
+    jnz .bad_param
+    mov [http_req_top_k],eax
+    jmp .top_lp
+.chk_seed:
+    JSON_KEY_IS k_jk_seed
+    jz .chk_stop
+    call json_skip_ws
+    cmp rsi,r15
+    jae .fail
+    cmp byte [rsi],'n'                  ; "seed": null -> default
+    jne .seed_num
+    mov byte [http_req_seed_set],0
+    jmp .skip_null
+.seed_num:
+    xor r8d,r8d                         ; r8d = negative flag
+    cmp byte [rsi],'-'
+    jne .seed_dig0
+    mov r8d,1
+    inc rsi
+    cmp rsi,r15
+    jae .bad_param
+.seed_dig0:
+    movzx edx,byte [rsi]
+    sub edx,'0'
+    cmp edx,9
+    ja .bad_param                       ; reject strings/booleans/objects/bare '-'
+    call json_parse_int
+    test r8d,r8d
+    jz .seed_store
+    neg rax
+.seed_store:
+    mov [http_req_seed],rax
+    mov byte [http_req_seed_set],1
+    jmp .val_delim
 .chk_stop:
     JSON_KEY_IS k_jk_stop
     jz .chk_n
@@ -1062,8 +1241,7 @@ http_parse_chat_json:
     je .stop_arr
     cmp byte [rsi],'n'
     jne .bad_param
-    call json_skip_value                ; null
-    jmp .top_lp
+    jmp .skip_null
 .stop_one:
     call .stop_add
     jmp .top_lp
@@ -1121,22 +1299,14 @@ http_parse_chat_json:
     cmp rsi,r15
     jae .fail
     cmp byte [rsi],'n'                  ; null counts as 1
-    jne .n_num
-    lea rax,[rsi+4]
-    cmp rax,r15
-    ja .bad_param
-    cmp dword [rsi],'null'
-    jne .bad_param
-    add rsi,4
-    jmp .n_delim
-.n_num:
+    je .skip_null
     cmp byte [rsi],'1'
     jne .bad_param
     inc rsi
     cmp rsi,r15
     jae .top_lp
     cmp byte [rsi],'.'
-    jne .n_delim
+    jne .val_delim
     inc rsi                             ; allow 1.0, 1.00, ...
     cmp rsi,r15
     jae .bad_param
@@ -1148,7 +1318,15 @@ http_parse_chat_json:
     jae .top_lp
     cmp byte [rsi],'0'
     je .n_frac
-.n_delim:
+    jmp .val_delim
+.skip_null:
+    lea rax,[rsi+4]
+    cmp rax,r15
+    ja .bad_param
+    cmp dword [rsi],'null'
+    jne .bad_param
+    add rsi,4
+.val_delim:
     cmp rsi,r15
     jae .top_lp
     movzx eax,byte [rsi]
@@ -1175,8 +1353,7 @@ http_parse_chat_json:
     je .so_obj
     cmp byte [rsi],'n'
     jne .bad_param
-    call json_skip_value                ; null
-    jmp .top_lp
+    jmp .skip_null
 .so_obj:
     inc rsi
 .so_lp:
@@ -1995,6 +2172,16 @@ http_handle_chat:
     mov rax,[http_req_max_tokens]
     mov [r12+HREQ_MAX_TOKENS],rax
     mov [r12+HREQ_CB_CTX],rbx
+    mov eax,[http_req_temp]
+    mov [r12+HREQ_TEMP_MILLI],eax
+    mov eax,[http_req_top_p]
+    mov [r12+HREQ_TOP_P_MILLI],eax
+    mov eax,[http_req_top_k]
+    mov [r12+HREQ_TOP_K],eax
+    movzx eax,byte [http_req_seed_set]
+    mov [r12+HREQ_SEED_SET],eax
+    mov rax,[http_req_seed]
+    mov [r12+HREQ_SEED],rax
 
     cmp byte [http_req_stream],0
     je .do_nonstream
@@ -2188,6 +2375,72 @@ http_tools_allowed:
     jne .done
     movzx eax,byte [agent_tools_on]
 .done:
+    ret
+
+; ----------------------------------------------------------------------------
+; http_apply_sampling(rdi=req_ptr): apply the request's temperature / top_p / top_k /
+; seed to the engine. Does nothing when the request gave none of them. Sets
+; agent_http_sampled so http_restore_sampling puts the console's setting back.
+; ----------------------------------------------------------------------------
+http_apply_sampling:
+    mov eax,[rdi+HREQ_TEMP_MILLI]
+    and eax,[rdi+HREQ_TOP_P_MILLI]
+    cmp eax,-1
+    jne .apply
+    mov eax,[rdi+HREQ_TOP_K]
+    or eax,[rdi+HREQ_SEED_SET]
+    jz .ret
+.apply:
+    mov byte [agent_http_sampled],1
+    mov eax,[rdi+HREQ_TEMP_MILLI]
+    cmp eax,-1
+    jne .have_t
+    mov eax,[agent_temp_milli]
+.have_t:
+    xor esi,esi                         ; top-p: engine default unless given
+    mov ecx,[rdi+HREQ_TOP_P_MILLI]
+    cmp ecx,-1
+    je .have_p
+    test ecx,ecx
+    jnz .p_bits
+    xor eax,eax                         ; top_p 0 = only the most likely token: greedy
+    jmp .have_p
+.p_bits:
+    cvtsi2ss xmm0,ecx
+    divss xmm0,[k_net_f1000]
+    movd esi,xmm0
+.have_p:
+    cvtsi2ss xmm0,eax
+    divss xmm0,[k_net_f1000]
+    movd eax,xmm0
+    mov edx,[rdi+HREQ_TOP_K]
+    xor ecx,ecx
+    cmp dword [rdi+HREQ_SEED_SET],0
+    je .set
+    mov rcx,0x9e3779b97f4a7c15          ; any seed, 0 included, to a nonzero RNG state
+    xor rcx,[rdi+HREQ_SEED]
+    jnz .set
+    inc rcx
+.set:
+    mov edi,eax
+    jmp llm_hal_set_sampling
+.ret:
+    ret
+
+; http_restore_sampling(): after the request, back to the console's /temp and the
+; engine's default top-p / top-k. The RNG just carries on.
+http_restore_sampling:
+    cmp byte [agent_http_sampled],0
+    je .ret
+    mov byte [agent_http_sampled],0
+    cvtsi2ss xmm0,dword [agent_temp_milli]
+    divss xmm0,[k_net_f1000]
+    movd edi,xmm0
+    xor esi,esi
+    xor edx,edx
+    xor ecx,ecx
+    jmp llm_hal_set_sampling
+.ret:
     ret
 %endif
 

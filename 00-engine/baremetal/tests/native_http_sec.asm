@@ -26,7 +26,11 @@ _start:
     cmp byte [rsi],'b'
     je .with_overflow
     cmp byte [rsi],'s'
-    je .with_fb
+    jne .not_s
+    cmp byte [rsi+1],'a'                ; "sampling" vs "s0"/"s1"/"s2" screenshot
+    je test_sampling
+    jmp .with_fb
+.not_s:
     cmp byte [rsi],'w'
     je .with_words
     cmp byte [rsi],'r'
@@ -35,6 +39,8 @@ _start:
     je .with_uni
     cmp byte [rsi],'o'
     je .with_stop_ov
+    cmp byte [rsi],'q'
+    je .with_echo
     jmp .slot
 .with_fb:
     ; argv[1] = "s0" (RGBX), "s1" (BGRX), or "s2" (BitMask RGB565-in-32bit),
@@ -113,6 +119,14 @@ _start:
     lea rdi,[fixture_generate_overflow]
     call http_register_engine
     jmp .slot_conn
+.with_echo:
+    lea rsi,[fixture_token]
+    lea rdi,[http_token]
+    mov ecx,32
+    rep movsb
+    lea rdi,[fixture_generate_echo]
+    call http_register_engine
+    jmp .slot_conn
 .slot:
     lea rdi,[fixture_generate]
     call http_register_engine
@@ -169,6 +183,122 @@ test_tools:
     jnz fail
     xor edi,edi
     jmp exit_process
+
+; http_apply_sampling / http_restore_sampling against a recording llm_hal_set_sampling.
+%macro SAMPLING_REQ 4                   ; temperature milli, top_p milli, top_k, seed given
+    mov dword [samp_req+HREQ_TEMP_MILLI],%1
+    mov dword [samp_req+HREQ_TOP_P_MILLI],%2
+    mov dword [samp_req+HREQ_TOP_K],%3
+    mov dword [samp_req+HREQ_SEED_SET],%4
+    mov qword [samp_calls],0
+    lea rdi,[samp_req]
+    call http_apply_sampling
+%endmacro
+%macro SAMPLING_GOT 3                   ; temperature bits, top_p bits, top_k
+    cmp qword [samp_calls],1
+    jne fail
+    cmp dword [samp_t],%1
+    jne fail
+    cmp dword [samp_p],%2
+    jne fail
+    cmp dword [samp_k],%3
+    jne fail
+%endmacro
+test_sampling:
+    mov dword [agent_temp_milli],600    ; the console's /temp
+    SAMPLING_REQ -1,-1,0,0              ; nothing given: the engine is not touched
+    cmp qword [samp_calls],0
+    jne fail
+    cmp byte [agent_http_sampled],0
+    jne fail
+    SAMPLING_REQ 700,-1,0,0             ; temperature only: defaults for the rest
+    SAMPLING_GOT __?float32?__(0.7),0,0
+    cmp qword [samp_seed],0
+    jne fail
+    cmp byte [agent_http_sampled],1
+    jne fail
+    SAMPLING_REQ -1,900,40,0            ; no temperature: the console's is kept
+    SAMPLING_GOT __?float32?__(0.6),__?float32?__(0.9),40
+    SAMPLING_REQ 0,-1,0,0               ; temperature 0 = greedy
+    SAMPLING_GOT 0,0,0
+    SAMPLING_REQ 1500,0,0,0             ; top_p 0 = greedy whatever the temperature
+    SAMPLING_GOT 0,0,0
+    mov qword [samp_req+HREQ_SEED],0
+    SAMPLING_REQ -1,-1,0,1              ; seed 0 still seeds (nonzero RNG state)
+    cmp qword [samp_seed],0
+    je fail
+    mov r12,[samp_seed]
+    mov qword [samp_req+HREQ_SEED],1
+    SAMPLING_REQ -1,-1,0,1              ; a different seed, a different state
+    cmp qword [samp_seed],0
+    je fail
+    cmp r12,[samp_seed]
+    je fail
+    mov qword [samp_calls],0            ; afterwards: console temperature, engine defaults
+    call http_restore_sampling
+    SAMPLING_GOT __?float32?__(0.6),0,0
+    cmp qword [samp_seed],0
+    jne fail
+    cmp byte [agent_http_sampled],0
+    jne fail
+    mov qword [samp_calls],0            ; and only once
+    call http_restore_sampling
+    cmp qword [samp_calls],0
+    jne fail
+    xor edi,edi
+    jmp exit_process
+
+llm_hal_set_sampling:
+    inc qword [samp_calls]
+    mov [samp_t],edi
+    mov [samp_p],esi
+    mov [samp_k],edx
+    mov [samp_seed],rcx
+    ret
+
+; An engine that answers with the sampling fields it was handed:
+; "t=<milli> p=<milli> k=<n> s=<0/1> seed=<n>" (4294967295 = not given).
+fixture_generate_echo:
+    push rbx
+    push r12
+    push r14
+    mov r12,rdi
+    mov qword [rsi+HSTAT_PROMPT_TOKS],1
+    mov qword [rsi+HSTAT_COMP_TOKS],1
+    mov qword [rsi+HSTAT_TPS10],0
+    mov qword [rsi+HSTAT_FINISH],0
+    lea rdi,[echo_buf]
+    lea r14,[rdi+120]
+    lea rsi,[k_echo_t]
+    call http_buf_puts
+    mov eax,[r12+HREQ_TEMP_MILLI]
+    call http_buf_u64
+    lea rsi,[k_echo_p]
+    call http_buf_puts
+    mov eax,[r12+HREQ_TOP_P_MILLI]
+    call http_buf_u64
+    lea rsi,[k_echo_k]
+    call http_buf_puts
+    mov eax,[r12+HREQ_TOP_K]
+    call http_buf_u64
+    lea rsi,[k_echo_s]
+    call http_buf_puts
+    mov eax,[r12+HREQ_SEED_SET]
+    call http_buf_u64
+    lea rsi,[k_echo_seed]
+    call http_buf_puts
+    mov rax,[r12+HREQ_SEED]
+    call http_buf_u64
+    lea rsi,[echo_buf]
+    sub rdi,rsi
+    mov rdx,[r12+HREQ_CB_CTX]
+    xchg rdi,rsi
+    call [r12+HREQ_STREAM_CB]
+    mov eax,1
+    pop r14
+    pop r12
+    pop rbx
+    ret
 
 test_entropy:
     call http_init_token
@@ -453,13 +583,25 @@ fixture_uni_text: db 'Hi ',0xf0,0x9f,0x98,0x80,' there'
 FIXTURE_UNI_LEN equ $ - fixture_uni_text
 fixture_xxxx: db 'xxxx'
 fixture_yza:  db 'yzA'
+k_echo_t:    db 't=',0
+k_echo_p:    db ' p=',0
+k_echo_k:    db ' k=',0
+k_echo_s:    db ' s=',0
+k_echo_seed: db ' seed=',0
 
 section .data
 rx: times TCP_RX_BUF_CAP db 0
     db 0xa5
 
 section .bss
-role_buf: resb 64
+role_buf:   resb 64
+samp_req:   resq 8
+samp_calls: resq 1
+samp_seed:  resq 1
+samp_t:     resd 1
+samp_p:     resd 1
+samp_k:     resd 1
+echo_buf:   resb 128
 %imacro reserve_align 1
     resb (-($-$$)) & (%1-1)
 %endmacro

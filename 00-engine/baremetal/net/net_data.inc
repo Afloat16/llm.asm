@@ -73,6 +73,12 @@ k_jk_stop:       db `stop`,0
 k_jk_n:          db `n`,0
 k_jk_stream_opts: db `stream_options`,0
 k_jk_incl_usage: db `include_usage`,0
+k_jk_temperature: db `temperature`,0
+k_jk_top_p:      db `top_p`,0
+k_jk_top_k:      db `top_k`,0
+k_jk_seed:       db `seed`,0
+align 4
+k_net_f1000:     dd 1000.0
 k_jk_role:       db `role`,0
 k_jk_content:    db `content`,0
 k_jk_text:       db `text`,0

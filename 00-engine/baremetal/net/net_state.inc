@@ -49,10 +49,14 @@ http_gen_len:       resd 1
 http_gen_trunc:     resd 1
 http_gen_req:       resq 8
 http_gen_stats:     resq 4
+http_req_temp:      resd 1              ; temperature * 1000, -1 = not given
+http_req_top_p:     resd 1              ; top_p * 1000, -1 = not given
+http_req_top_k:     resd 1              ; 0 = not given
+http_req_seed_set:  resb 1
 http_req_bad_param: resb 1              ; parse failed on a known field's value
 http_stop_hit:      resb 1
 http_req_usage:     resb 1              ; stream_options.include_usage
-resb 5
+http_req_seed:      resq 1
 ; "stop" sequences: output is held back while it could still be the start of one
 %ifndef HTTP_STOP_MAX
 %define HTTP_STOP_MAX 4

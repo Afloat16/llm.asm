@@ -25,7 +25,10 @@
 %define LLM_OPS_COMMIT_LAST     48
 %define LLM_OPS_GET_INFO        56
 %define LLM_OPS_SET_TEMP        64      ; void(edi = sampling temperature, f32 bits; 0 = greedy)
-%define LLM_OPS_TABLE_SIZE      72
+; void(edi = temperature f32 bits (0 = greedy), esi = top-p f32 bits (0 = engine default),
+;      edx = top-k (0 = engine default), rcx = RNG seed (0 = leave the RNG as it is))
+%define LLM_OPS_SET_SAMPLING    72
+%define LLM_OPS_TABLE_SIZE      80
 
 ; Model metadata struct filled by LLM_OPS_GET_INFO (128 bytes):
 %define LLM_INFO_NAME_PTR       0       ; u64 -> NUL-terminated dynamic GGUF name
@@ -94,6 +97,14 @@ llm_hal_prefill:
 
 llm_hal_set_temp:
     mov rax,[llm_ops_table+LLM_OPS_SET_TEMP]
+    test rax,rax
+    jz .none
+    jmp rax
+.none:
+    ret
+
+llm_hal_set_sampling:
+    mov rax,[llm_ops_table+LLM_OPS_SET_SAMPLING]
     test rax,rax
     jz .none
     jmp rax

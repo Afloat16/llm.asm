@@ -117,6 +117,9 @@ extern k_gemv_q8_b4,k_gemv_q5k_b4,k_gemv_q6k_b4,k_gemv_q8_b2,k_gemv_q5k_b2,k_gem
 %define LLM_OPS_COMMIT_LAST     48
 %define LLM_OPS_GET_INFO        56
 %define LLM_OPS_SET_TEMP        64
+%define LLM_OPS_SET_SAMPLING    72
+%define BM_DEF_TOP_P            __?float32?__(0.95)     ; Qwen's recommended thinking-mode settings
+%define BM_DEF_TOP_K            20
 
 %define LLM_INFO_NAME_PTR       0
 %define LLM_INFO_ARCH_PTR       8
@@ -168,8 +171,8 @@ bm_qwen35_entry:
     ; under greedy decoding. Qwen's recommended thinking-mode settings; /temp changes
     ; the temperature (0 = greedy).
     mov dword [temperature],__?float32?__(0.6)
-    mov dword [sample_p],__?float32?__(0.95)
-    mov dword [sample_k],20
+    mov dword [sample_p],BM_DEF_TOP_P
+    mov dword [sample_k],BM_DEF_TOP_K
     rdtsc                               ; seed the xorshift sampler (no getrandom here)
     shl rdx,32
     or rax,rdx
@@ -333,6 +336,8 @@ bm_qwen35_entry:
     mov [rbx+LLM_OPS_GET_INFO],rcx
     lea rcx,[bm_llm_set_temp]
     mov [rbx+LLM_OPS_SET_TEMP],rcx
+    lea rcx,[bm_llm_set_sampling]
+    mov [rbx+LLM_OPS_SET_SAMPLING],rcx
 .skip_ops:
 
     ; Bring up bare-metal NIC + DHCPv4 AFTER 20.5 GiB GPU weight upload so
@@ -730,6 +735,39 @@ bm_llm_set_temp:
     ret
 .zero:
     mov dword [temperature],0
+    ret
+
+; void bm_llm_set_sampling(edi = temperature f32 bits (<=0 or non-finite = greedy),
+; esi = top-p f32 bits (<=0 or non-finite = default), edx = top-k (0 = default),
+; rcx = RNG seed (0 = leave the RNG alone))
+bm_llm_set_sampling:
+    test edi,0x80000000
+    jnz .t_zero
+    cmp edi,0x7f800000
+    jb .t_set
+.t_zero:
+    xor edi,edi
+.t_set:
+    mov [temperature],edi
+    test esi,esi
+    jz .p_def
+    test esi,0x80000000
+    jnz .p_def
+    cmp esi,0x7f800000
+    jb .p
+.p_def:
+    mov esi,BM_DEF_TOP_P
+.p:
+    mov [sample_p],esi
+    test edx,edx
+    jnz .k
+    mov edx,BM_DEF_TOP_K
+.k:
+    mov [sample_k],edx
+    test rcx,rcx
+    jz .ret
+    mov [rng_state],rcx
+.ret:
     ret
 
 bm_prefill_ids:

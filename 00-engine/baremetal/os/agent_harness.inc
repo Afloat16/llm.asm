@@ -2366,6 +2366,7 @@ agent_http_generate:
     sub rsp,32
     mov [rsp+0],rdi                     ; req_ptr
     mov [rsp+8],rsi                     ; out_stats_ptr
+    call http_apply_sampling
 
     ; Fresh KV state for stateless HTTP request; mark TUI KV reset needed next turn
     call llm_hal_reset
@@ -2449,6 +2450,7 @@ agent_http_generate:
     mov r8d,[rsp+16]
     mov r9d,1                           ; is_http = 1
     call agent_run_steps
+    call http_restore_sampling
 
     ; Populate HTTP out_stats
     mov rbx,[rsp+8]
