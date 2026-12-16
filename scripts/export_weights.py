@@ -262,6 +262,8 @@ class Checkpoint:
         f = self._file(path)
         f.seek(start + r0 * row * esize)
         raw = f.read((r1 - r0) * row * esize)
+        if len(raw) != (r1 - r0) * row * esize:
+            raise ExportError(f"tensor {name}: short read from {path} for rows [{r0}, {r1})")
         out_shape = (r1 - r0,) + tuple(shape[1:])
         if dtype == "BF16":
             u16 = np.frombuffer(raw, dtype=np.uint16)

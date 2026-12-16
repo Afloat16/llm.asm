@@ -26,3 +26,8 @@ class RowTests(unittest.TestCase):
             with self.assertRaisesRegex(ExportError, "invalid row range"):
                 self.ck.read_rows_f32("x", *bounds)
         self.assertEqual(self.ck.read_rows_f32("x", 2, 2).shape, (0, 1))
+
+    def test_truncated_after_index(self):
+        self.path.write_bytes(self.path.read_bytes()[:-6])
+        with self.assertRaisesRegex(ExportError, "tensor x: short read"):
+            self.ck.read_rows_f32("x", 0, 2)
