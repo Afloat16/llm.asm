@@ -14,7 +14,7 @@ import json, os, struct, sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from export_weights import Checkpoint, FIB_MULT, HT_BITS, dequantize_q4_0_rows, tokenizer_ids  # noqa: E402
+from export_weights import Checkpoint, FIB_MULT, HT_BITS, bytes_to_unicode, dequantize_q4_0_rows, tokenizer_ids  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--model-dir", required=True, help="HF model directory (config.json, safetensors, tokenizer.json)")
@@ -236,6 +236,9 @@ check(H["eos1"] == TOK["im_end"] and H["eos2"] == TOK["endoftext"], "EOS ids")
 htarr = np.asarray(mm[tb + ht: tb + ht + (1 << HT_BITS) * 16]).view(np.dtype([("k", "<u8"), ("m", "<u4"), ("r", "<u4")]))
 tj = json.load(open(tok_json))
 vcb = tj["model"]["vocab"]; merges = tj["model"]["merges"]
+alphabet = bytes_to_unicode()
+byte_ids = np.frombuffer(mm, dtype="<u4", count=256, offset=tb + b2t)
+check(np.array_equal(byte_ids, [vcb[alphabet[b]] for b in range(256)]), "byte-to-token mapping")
 bad = 0
 rng = np.random.default_rng(0)
 ranks = list(range(min(3000, len(merges))))

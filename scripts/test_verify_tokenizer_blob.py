@@ -58,3 +58,7 @@ class CorruptionTests(unittest.TestCase):
     def test_think_start(self):
         struct.pack_into("<I", self.data, 188, 0)
         self.verify("tokenizer id think_start")
+
+    def test_byte_mapping(self):
+        self.data[self.tb + self.b2t] ^= 1
+        self.verify("byte-to-token mapping")
