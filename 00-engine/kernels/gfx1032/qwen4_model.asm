@@ -2623,6 +2623,14 @@ gpu_model_init:
     mov     ecx, -32
     js      .fail_ecx
     mov     [m_P], rax
+    lea     rdi, [rk_start]                 ; run the kernels from VRAM
+    mov     esi, rk_end - rk_start
+    mov     edx, KA_EXEC
+    call    to_vram
+    mov     ecx, -30
+    test    rax, rax
+    js      .fail_ecx
+    mov     [m_code], rax
 %ifdef Q4TS
     mov     edi, MAX_PKTS * KA_SLOT
     mov     esi, KA_HOST
@@ -3279,6 +3287,10 @@ gpu_model_init:
     mov     ecx, -41
     cmp     rax, DEC_PKTS                   ; the prefill records start there
     ja      .fail_ecx
+    call    kargs_to_vram                   ; the prefill chunks' kernargs change, they stay in GTT
+    mov     ecx, -33
+    test    rax, rax
+    js      .fail_ecx
 
 %ifdef Q4DBG
 %macro PHEX 1

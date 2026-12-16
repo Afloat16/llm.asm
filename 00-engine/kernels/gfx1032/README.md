@@ -30,6 +30,7 @@ barrier-ordered AQL packets behind one doorbell write. The host writes
 `{token, pos, cos, sin}` and the token's embedding row (dequantized on the
 CPU from the mmapped GGUF) to GTT pages per step and reads back the argmax.
 The embedding table therefore never takes VRAM unless it is also the LM head.
+The kernels and the kernargs of the chain are in VRAM.
 
 Weights are repacked at upload, per tensor, by quant type:
 
