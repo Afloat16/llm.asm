@@ -26,6 +26,9 @@ tok_json = args.tokenizer or os.path.join(hf_dir, "tokenizer.json")
 fsize = os.path.getsize(asm_path)
 mm = np.memmap(asm_path, dtype=np.uint8, mode="r")
 hdr = bytes(mm[:256])
+if len(hdr) < 256:
+    print("FAIL: truncated v3 header")
+    sys.exit(1)
 u32 = lambda o: struct.unpack_from("<I", hdr, o)[0]
 u64 = lambda o: struct.unpack_from("<Q", hdr, o)[0]
 H = dict(version=u32(4), dim=u32(8), hidden=u32(12), n_layers=u32(16), n_heads=u32(20), n_kv=u32(24), head_dim=u32(28),
@@ -63,6 +66,9 @@ dim, ff, L = H["dim"], H["hidden"], H["n_layers"]
 nh, nkv, hd = H["n_heads"], H["n_kv"], H["head_dim"]
 check((dim, ff, L, nh, nkv, hd) == (cfgj["hidden_size"], cfgj["intermediate_size"], cfgj["num_hidden_layers"],
       cfgj["num_attention_heads"], cfgj["num_key_value_heads"], cfgj["head_dim"]), "header dims vs config")
+check(H["vocab"] == cfgj["vocab_size"], "vocabulary size vs config")
+if fails:
+    sys.exit(1)
 types = cfgj["layer_types"]
 check(H["type_mask"] == sum(1 << l for l, t in enumerate(types) if t == "linear_attention"), "layer_type_mask")
 rot = int(cfgj["head_dim"] * cfgj.get("rope_parameters", {}).get("partial_rotary_factor", 1.0))
