@@ -71,3 +71,11 @@ class CorruptionTests(unittest.TestCase):
             off = self.tb + self.ht + ((slot + i) & ew.HT_MASK) * 16
             struct.pack_into("<QII", self.data, off, key + 1, 264, 0)
         self.verify("1 merge-table lookups wrong")
+
+    def test_phantom_merge(self):
+        for i in (0, 1):
+            off = self.tb + self.ht + 16 * i
+            if struct.unpack_from("<I", self.data, off + 12)[0] == 0xffffffff:
+                struct.pack_into("<QII", self.data, off, 1, 0, 1)
+                break
+        self.verify("merge table occupancy")

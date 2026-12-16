@@ -239,6 +239,8 @@ vcb = tj["model"]["vocab"]; merges = tj["model"]["merges"]
 alphabet = bytes_to_unicode()
 byte_ids = np.frombuffer(mm, dtype="<u4", count=256, offset=tb + b2t)
 check(np.array_equal(byte_ids, [vcb[alphabet[b]] for b in range(256)]), "byte-to-token mapping")
+check(H["ht_mask"] == (1 << HT_BITS) - 1, "merge table mask")
+check(np.count_nonzero(htarr["r"] != 0xFFFFFFFF) == len(merges), "merge table occupancy")
 bad = 0
 ranks = range(len(merges))
 for rank in ranks:
