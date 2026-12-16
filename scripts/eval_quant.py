@@ -297,6 +297,12 @@ def main():
     except ValueError as e:
         ap.error(str(e))
 
+    def perplexity(nll, count, model, source):
+        value = float(np.exp(nll / count))
+        if not np.isfinite(value):
+            ap.error(f"{source}: non-finite perplexity for {model}")
+        return value
+
     np.seterr(over="ignore")
     with Bf16Ref(a.bf16_dir, a.ref_fake_quant, a.ref_imatrix, **options) as ref:
         vocab = ref.cfg["vocab_size"]
@@ -329,11 +335,13 @@ def main():
                 kl = kl_sum(lr, lp)
                 t1 = int((top == ref_top).sum())
                 klf = kl_sum(first, lp)
+                if not np.isfinite(kl) or not np.isfinite(klf):
+                    ap.error(f"{tf}: non-finite KL divergence comparing {nm} with bf16-ref or {names[1]}")
                 t1f = int((top == first_top).sum())
                 del lp
                 for k, v in (("nll", nll), ("kl_ref", kl), ("top1_ref", t1), ("kl_first", klf), ("top1_first", t1f)):
                     tot[nm][k] += v
-                row[nm] = {"ppl": float(np.exp(nll / n)), "kl_ref": float(kl / n), "top1_ref": t1 / n}
+                row[nm] = {"ppl": perplexity(nll, n, nm, tf), "kl_ref": float(kl / n), "top1_ref": t1 / n}
             del lr, first
             per_text.append(row)
             print(f"{row['text']}: {len(toks)} tokens  " + "  ".join(f"{nm}: ppl {row[nm]['ppl']:.3f}" for nm in names), flush=True)
@@ -345,7 +353,7 @@ def main():
         summary = {}
         for nm in names:
             t = tot[nm]
-            s = {"ppl": float(np.exp(t["nll"] / npred)), "kl_ref": t["kl_ref"] / npred, "top1_ref": t["top1_ref"] / npred,
+            s = {"ppl": perplexity(t["nll"], npred, nm, "summary"), "kl_ref": t["kl_ref"] / npred, "top1_ref": t["top1_ref"] / npred,
                  "kl_first": t["kl_first"] / npred, "top1_first": t["top1_first"] / npred}
             summary[nm] = s
             print(f"{nm:36s} {s['ppl']:8.3f} {s['kl_ref']:11.5f} {100 * s['top1_ref']:8.2f}% {s['kl_first']:22.5f} {100 * s['top1_first']:15.2f}%")

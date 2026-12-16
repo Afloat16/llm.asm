@@ -54,6 +54,17 @@ print('PROMPT_TOKENS:' + ids, file=sys.stderr)
             eq.main()
         return json.loads(result.read_text()), forward
 
+    def test_bad_metrics_preserve_the_last_report(self):
+        report = self.root / "result.json"
+        for value in (np.nan, np.inf, -1e4):
+            with self.subTest(value=value):
+                logits = np.zeros((3, 3), np.float32)
+                logits[0, 1] = value
+                report.write_text("previous")
+                with patch.object(Reference, "logits", return_value=logits), self.assertRaises(SystemExit):
+                    self.run_eval(["valid"])
+                self.assertEqual(report.read_text(), "previous")
+
     def test_short_texts_are_skipped_before_forward(self):
         report, forward = self.run_eval(["", "one", "valid"])
         self.assertEqual(report["predictions"], 2)
