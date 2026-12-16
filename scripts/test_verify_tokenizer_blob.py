@@ -79,3 +79,7 @@ class CorruptionTests(unittest.TestCase):
                 struct.pack_into("<QII", self.data, off, 1, 0, 1)
                 break
         self.verify("merge table occupancy")
+
+    def test_ordinary_piece(self):
+        self.data[self.tb + self.pieces] ^= 1
+        self.verify("decoded token bytes differ at id 0")

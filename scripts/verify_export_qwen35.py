@@ -225,10 +225,6 @@ offs_arr = np.asarray(mm[tb + offs: tb + offs + 4 * (vocab + 1)]).view("<u4")
 if offs_arr[0] != 0 or np.any(offs_arr[1:] < offs_arr[:-1]) or int(offs_arr[-1]) > ht - tbytes:
     check(False, "invalid token byte offsets")
     sys.exit(1)
-tokb = lambda i: bytes(mm[tb + tbytes + offs_arr[i]: tb + tbytes + offs_arr[i + 1]])
-for tid, expect in ((TOK["user"], b"user"), (TOK["assistant"], b"assistant"), (TOK["im_end"], b"<|im_end|>"),
-                    (TOK["im_start"], b"<|im_start|>"), (TOK["think_end"], b"</think>"), (TOK["nl"], b"\n"), (TOK["nl2"], b"\n\n")):
-    check(tokb(tid) == expect, f"tok {tid} bytes {tokb(tid)!r} != {expect!r}")
 expected_ids = tokenizer_ids(tok_json, os.path.join(hf_dir, "tokenizer_config.json"))
 for name, value in TOK.items():
     check(value == expected_ids[name], f"tokenizer id {name}: {value} != {expected_ids[name]}")
@@ -237,6 +233,21 @@ htarr = np.asarray(mm[tb + ht: tb + ht + (1 << HT_BITS) * 16]).view(np.dtype([("
 tj = json.load(open(tok_json))
 vcb = tj["model"]["vocab"]; merges = tj["model"]["merges"]
 alphabet = bytes_to_unicode()
+# Reconstruct decoded bytes independently of the serialized offset table.
+reverse = {ch: b for b, ch in alphabet.items()}
+pieces = {i: bytes(reverse[ch] for ch in symbol) for symbol, i in vcb.items()}
+pieces.update({a["id"]: a["content"].encode() for a in tj.get("added_tokens", [])})
+cfg_path = os.path.join(hf_dir, "tokenizer_config.json")
+if os.path.exists(cfg_path):
+    with open(cfg_path, encoding="utf-8") as f:
+        for key, entry in json.load(f).get("added_tokens_decoder", {}).items():
+            if not pieces.get(int(key)):
+                pieces[int(key)] = entry["content"].encode()
+raw = memoryview(mm)[tb + tbytes:tb + ht]
+for tid in range(vocab):
+    if raw[offs_arr[tid]:offs_arr[tid + 1]] != pieces.get(tid, b""):
+        check(False, f"decoded token bytes differ at id {tid}")
+        break
 byte_ids = np.frombuffer(mm, dtype="<u4", count=256, offset=tb + b2t)
 check(np.array_equal(byte_ids, [vcb[alphabet[b]] for b in range(256)]), "byte-to-token mapping")
 check(H["ht_mask"] == (1 << HT_BITS) - 1, "merge table mask")
