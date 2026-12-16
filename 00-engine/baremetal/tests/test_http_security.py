@@ -265,6 +265,33 @@ class HttpSecurity(unittest.TestCase):
         _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=body), 400, "q-echo")
         self.assertIn("JSON", json.loads(reply)["error"]["message"])
 
+    def test_response_format(self):
+        user = {"role": "user", "content": "Reply in JSON."}
+        for fmt, flag in (({"type": "json_object"}, 1), ({"type": "text"}, 0), (None, 0), ({}, 0)):
+            body = json.dumps({"messages": [user], "response_format": fmt}).encode()
+            field = b"Content-Length: " + str(len(body)).encode()
+            _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=body), 200, "j-flag")
+            self.assertEqual(json.loads(reply)["choices"][0]["message"]["content"], f"json={flag}", fmt)
+        body = json.dumps({"messages": [user]}).encode()
+        field = b"Content-Length: " + str(len(body)).encode()
+        _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=body), 200, "j-flag")
+        self.assertEqual(json.loads(reply)["choices"][0]["message"]["content"], "json=0")
+        for bad in ({"response_format": {"type": "json_schema", "json_schema": {"name": "x", "schema": {}}}},
+                    {"response_format": {"type": "xml"}},
+                    {"response_format": {"type": 1}},
+                    {"response_format": "json_object"},
+                    {"response_format": 123},
+                    {"response_format": []}):
+            body = json.dumps({"messages": [user], **bad}).encode()
+            field = b"Content-Length: " + str(len(body)).encode()
+            _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=body), 400, "j-flag")
+            self.assertIn("parameter", json.loads(reply)["error"]["message"], bad)
+        # Backend without LLM_OPS_SET_JSON must reject json_object with 400
+        body = json.dumps({"messages": [user], "response_format": {"type": "json_object"}}).encode()
+        field = b"Content-Length: " + str(len(body)).encode()
+        _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=body), 400, "q-echo")
+        self.assertIn("parameter", json.loads(reply)["error"]["message"])
+
     def test_nonstream_buffer_exhaustion_sets_length_and_stops(self):
         field = b"Content-Length: " + str(len(MESSAGES)).encode()
         _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=MESSAGES), 200, "buf")

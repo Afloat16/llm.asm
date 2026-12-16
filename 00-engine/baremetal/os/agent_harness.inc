@@ -2367,6 +2367,11 @@ agent_http_generate:
     mov [rsp+0],rdi                     ; req_ptr
     mov [rsp+8],rsi                     ; out_stats_ptr
     call http_apply_sampling
+    movzx edi,byte [http_req_json]
+    test edi,edi
+    jz .no_json
+    call llm_hal_set_json               ; the reply can only be one JSON object
+.no_json:
 
     ; Fresh KV state for stateless HTTP request; mark TUI KV reset needed next turn
     call llm_hal_reset
@@ -2432,6 +2437,7 @@ agent_http_generate:
 .enc_open:
     mov rdi,[agent_fam_ptr]
     movzx esi,byte [agent_no_think]
+    or sil,[http_req_json]              ; JSON mode: straight to the answer, no <think> block
     mov rdx,rbx
     mov rcx,r15
     call chat_fam_emit_asst_open
@@ -2450,6 +2456,11 @@ agent_http_generate:
     mov r8d,[rsp+16]
     mov r9d,1                           ; is_http = 1
     call agent_run_steps
+    cmp byte [http_req_json],0
+    je .json_off
+    xor edi,edi
+    call llm_hal_set_json
+.json_off:
     call http_restore_sampling
 
     ; Populate HTTP out_stats

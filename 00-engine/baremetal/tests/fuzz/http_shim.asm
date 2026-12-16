@@ -8,6 +8,7 @@ global http_fuzz_init, http_fuzz_run
 global http_req_msg_count, http_req_max_tokens, http_msg_text_cur, http_msg_text_buf
 %define QWEN35_ENGINE
 %define LLM_INFO_NAME_PTR  0      ; offsets mirror hal/llm_ops.inc (LLM_INFO_SIZE=128)
+%define LLM_OPS_SET_JSON   80
 %define LLM_INFO_ARCH_PTR  8
 %define LLM_INFO_CTX_POS   16
 %define LLM_INFO_CTX_MAX   24

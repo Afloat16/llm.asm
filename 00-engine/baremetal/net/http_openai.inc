@@ -1016,7 +1016,8 @@ json_parse_int:
 ;           http_msgs[0..http_req_msg_count) with unescaped content,
 ;           temperature (0..2 or null), top_p (0..1 or null), top_k (0..1000 or null),
 ;           seed (int or null), stop (a string or up to 4, each up to 63 bytes),
-;           stream_options.include_usage, n (only 1 or null is accepted).
+;           stream_options.include_usage, n (only 1 or null is accepted),
+;           response_format (type text or json_object, or null).
 ; A known field with a value out of range fails with http_req_bad_param = 1.
 ; ----------------------------------------------------------------------------
 http_parse_chat_json:
@@ -1037,6 +1038,7 @@ http_parse_chat_json:
     mov byte [http_req_bad_param],0
     mov dword [http_stop_cnt],0
     mov byte [http_req_usage],0
+    mov byte [http_req_json],0
     lea rax,[http_msg_text_buf]
     mov [http_msg_text_cur],rax
 
@@ -1345,7 +1347,7 @@ http_parse_chat_json:
     jmp .bad_param
 .chk_sopts:
     JSON_KEY_IS k_jk_stream_opts
-    jz .chk_msgs
+    jz .chk_rfmt
     call json_skip_ws
     cmp rsi,r15
     jae .fail
@@ -1398,6 +1400,92 @@ http_parse_chat_json:
     jz .fail
     jmp .so_lp
 .so_end:
+    inc rsi
+    jmp .top_lp
+.chk_rfmt:
+    JSON_KEY_IS k_jk_resp_format
+    jz .chk_msgs
+    call json_skip_ws
+    cmp rsi,r15
+    jae .fail
+    cmp byte [rsi],'{'
+    je .rf_obj
+    cmp byte [rsi],'n'
+    jne .bad_param
+    mov byte [http_req_json],0
+    jmp .skip_null
+.rf_obj:
+    inc rsi
+.rf_lp:
+    call json_skip_ws
+    cmp rsi,r15
+    jae .fail
+    cmp byte [rsi],'}'
+    je .rf_end
+    cmp byte [rsi],','
+    jne .rf_key
+    inc rsi
+    jmp .rf_lp
+.rf_key:
+    cmp byte [rsi],'"'
+    jne .fail
+    lea rdi,[http_json_val]
+    mov edx,30
+    call json_parse_string
+    cmp rax,-1
+    je .fail
+    mov r12,rax
+    call json_skip_ws
+    cmp rsi,r15
+    jae .fail
+    cmp byte [rsi],':'
+    jne .fail
+    inc rsi
+    call json_skip_ws
+    cmp rsi,r15
+    jae .fail
+    push rsi
+    lea rdi,[http_json_val]
+    mov esi,r12d
+    lea rdx,[k_jk_type]
+    call http_slice_eq
+    pop rsi
+    test eax,eax
+    jz .rf_skip
+    cmp byte [rsi],'"'
+    jne .bad_param
+    lea rdi,[http_json_val]
+    mov edx,30
+    call json_parse_string
+    cmp rax,-1
+    je .fail
+    mov r12,rax
+    push rsi
+    lea rdi,[http_json_val]
+    mov esi,r12d
+    lea rdx,[k_jv_json_object]
+    call http_slice_eq
+    mov [http_req_json],al
+    lea rdx,[k_jv_text]
+    call http_slice_eq
+    pop rsi
+    or al,[http_req_json]
+    jz .bad_param                       ; "json_schema", etc.
+    cmp byte [http_req_json],0
+    je .rf_lp
+%ifdef QWEN35_ENGINE
+    cmp qword [llm_ops_table+LLM_OPS_SET_JSON],0
+    je .bad_param                       ; engine does not implement JSON mode
+%else
+    jmp .bad_param                      ; target has no constrained JSON sampler
+%endif
+    jmp .rf_lp
+.rf_skip:
+    call json_skip_value
+    test eax,eax
+    jz .fail
+    jmp .rf_lp
+.rf_end:
     inc rsi
     jmp .top_lp
 .bad_param:
@@ -2371,6 +2459,8 @@ http_tools_allowed:
     xor eax,eax
     test edi,edi
     jnz .done
+    cmp byte [http_req_json],0
+    jne .done
     cmp byte [agent_http_tools],1
     jne .done
     movzx eax,byte [agent_tools_on]
@@ -2383,6 +2473,8 @@ http_tools_allowed:
 ; agent_http_sampled so http_restore_sampling puts the console's setting back.
 ; ----------------------------------------------------------------------------
 http_apply_sampling:
+    cmp byte [http_req_json],0          ; JSON mode: see .have_p
+    jne .apply
     mov eax,[rdi+HREQ_TEMP_MILLI]
     and eax,[rdi+HREQ_TOP_P_MILLI]
     cmp eax,-1
@@ -2410,10 +2502,19 @@ http_apply_sampling:
     divss xmm0,[k_net_f1000]
     movd esi,xmm0
 .have_p:
+    mov edx,[rdi+HREQ_TOP_K]
+    cmp byte [http_req_json],0
+    je .t_bits
+    test eax,eax
+    jnz .t_bits
+    ; JSON mode works in the sampler, which greedy decoding skips: the same choice
+    ; (the most likely token that is allowed) is the sampler with top-k 1.
+    mov eax,1000
+    mov edx,1
+.t_bits:
     cvtsi2ss xmm0,eax
     divss xmm0,[k_net_f1000]
     movd eax,xmm0
-    mov edx,[rdi+HREQ_TOP_K]
     xor ecx,ecx
     cmp dword [rdi+HREQ_SEED_SET],0
     je .set

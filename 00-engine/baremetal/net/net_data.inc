@@ -77,6 +77,10 @@ k_jk_temperature: db `temperature`,0
 k_jk_top_p:      db `top_p`,0
 k_jk_top_k:      db `top_k`,0
 k_jk_seed:       db `seed`,0
+k_jk_resp_format: db `response_format`,0
+k_jk_type:       db `type`,0
+k_jv_text:       db `text`,0
+k_jv_json_object: db `json_object`,0
 align 4
 k_net_f1000:     dd 1000.0
 k_jk_role:       db `role`,0

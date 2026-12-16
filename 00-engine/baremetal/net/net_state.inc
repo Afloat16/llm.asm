@@ -67,7 +67,8 @@ http_req_seed:      resq 1
 http_stop_cnt:      resd 1
 http_stop_hold_len: resd 1
 http_stop_out_len:  resd 1
-resd 1
+http_req_json:      resb 1              ; response_format json_object
+resb 3
 http_stop_lens:     resd HTTP_STOP_MAX
 http_stop_strs:     resb HTTP_STOP_MAX * HTTP_STOP_CAP
 http_stop_hold:     resb HTTP_STOP_CAP

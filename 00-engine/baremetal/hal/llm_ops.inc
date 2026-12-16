@@ -28,7 +28,10 @@
 ; void(edi = temperature f32 bits (0 = greedy), esi = top-p f32 bits (0 = engine default),
 ;      edx = top-k (0 = engine default), rcx = RNG seed (0 = leave the RNG as it is))
 %define LLM_OPS_SET_SAMPLING    72
-%define LLM_OPS_TABLE_SIZE      80
+; void(edi = 1: until switched off, the model can only write one JSON object and can only
+;      end its turn once the object is closed; 0: off). Needs a nonzero temperature.
+%define LLM_OPS_SET_JSON        80
+%define LLM_OPS_TABLE_SIZE      88
 
 ; Model metadata struct filled by LLM_OPS_GET_INFO (128 bytes):
 %define LLM_INFO_NAME_PTR       0       ; u64 -> NUL-terminated dynamic GGUF name
@@ -105,6 +108,14 @@ llm_hal_set_temp:
 
 llm_hal_set_sampling:
     mov rax,[llm_ops_table+LLM_OPS_SET_SAMPLING]
+    test rax,rax
+    jz .none
+    jmp rax
+.none:
+    ret
+
+llm_hal_set_json:
+    mov rax,[llm_ops_table+LLM_OPS_SET_JSON]
     test rax,rax
     jz .none
     jmp rax

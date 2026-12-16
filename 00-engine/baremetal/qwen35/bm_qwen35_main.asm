@@ -118,6 +118,7 @@ extern k_gemv_q8_b4,k_gemv_q5k_b4,k_gemv_q6k_b4,k_gemv_q8_b2,k_gemv_q5k_b2,k_gem
 %define LLM_OPS_GET_INFO        56
 %define LLM_OPS_SET_TEMP        64
 %define LLM_OPS_SET_SAMPLING    72
+%define LLM_OPS_SET_JSON        80
 %define BM_DEF_TOP_P            __?float32?__(0.95)     ; Qwen's recommended thinking-mode settings
 %define BM_DEF_TOP_K            20
 
@@ -338,6 +339,8 @@ bm_qwen35_entry:
     mov [rbx+LLM_OPS_SET_TEMP],rcx
     lea rcx,[bm_llm_set_sampling]
     mov [rbx+LLM_OPS_SET_SAMPLING],rcx
+    lea rcx,[bm_llm_set_json]
+    mov [rbx+LLM_OPS_SET_JSON],rcx
 .skip_ops:
 
     ; Bring up bare-metal NIC + DHCPv4 AFTER 20.5 GiB GPU weight upload so
@@ -600,6 +603,7 @@ bm_llm_greedy_head:
     call project_head                   ; full logits for the sampler
     call flush_graph
     call sample_logits
+    call bm_json_advance
     jmp .out
 .greedy:
     call greedy_head
@@ -629,6 +633,7 @@ bm_llm_decode_step:
     test dword [temperature],0x7fffffff
     jz .picked
     call sample_logits                  ; decode_step_and_head left the logits in [logits]
+    call bm_json_advance
 .picked:
     push rax
     mov rcx,[bm_env_ptr]
@@ -767,6 +772,79 @@ bm_llm_set_sampling:
     test rcx,rcx
     jz .ret
     mov [rng_state],rcx
+.ret:
+    ret
+
+%include "json_gate.inc"               ; jg_reset, jg_feed
+
+; void bm_llm_set_json(edi = 1: JSON mode on, starting a new object; 0: off)
+; In JSON mode the sampler only gets tokens that keep the reply one JSON object.
+bm_llm_set_json:
+    xor eax,eax
+    test edi,edi
+    jz .set
+    lea rdi,[bm_json_state]
+    call jg_reset
+    lea rax,[bm_json_gate]
+.set:
+    mov [sample_gate],rax
+    ret
+
+; The sampler's gate in JSON mode: eax = token id -> eax = 1 when the reply is still the
+; beginning of a JSON object with this token added. The end-of-turn token passes once
+; the object is closed, and then nothing else does. Preserves all other registers.
+bm_json_gate:
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    cmp byte [bm_json_state+JG_MODE],JG_M_DONE
+    sete bl
+    cmp eax,[tok_end]
+    je .verdict                         ; bl: may the turn end?
+    xor bl,1
+    jz .verdict                         ; the object is closed: only the end may follow
+    xor ebx,ebx
+    mov edi,eax
+    call decode_token_piece             ; rsi = bytes, rdx = len (clobbers rax,rbx,rcx,rdi,r8,r9)
+    xor ebx,ebx
+    test rdx,rdx
+    jz .verdict                         ; a token that writes nothing would never finish
+    push rsi
+    lea rsi,[bm_json_state]
+    lea rdi,[bm_json_try]
+    mov ecx,JG_SIZE
+    rep movsb
+    pop rsi
+    lea rdi,[bm_json_try]
+    call jg_feed
+    mov ebx,eax
+.verdict:
+    movzx eax,bl
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    ret
+
+; eax = the token just sampled: move the JSON checker past it. Preserves rax.
+bm_json_advance:
+    cmp qword [sample_gate],0
+    je .ret
+    cmp eax,[tok_end]
+    je .ret
+    push rax
+    mov edi,eax
+    call decode_token_piece
+    lea rdi,[bm_json_state]
+    call jg_feed
+    pop rax
 .ret:
     ret
 
@@ -1013,3 +1091,7 @@ bm_model_short: resb 24
 %include "host_graph.asm"
 %include "host_tokenizer.asm"
 %include "host_sampling.asm"
+section .bss
+bm_json_state: resb JG_SIZE             ; where the reply is in its JSON object
+bm_json_try:   resb JG_SIZE             ; scratch copy for trying a candidate token
+section .text

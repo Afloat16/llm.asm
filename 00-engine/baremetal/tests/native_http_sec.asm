@@ -4,6 +4,7 @@ default rel
 global _start
 %define QWEN35_ENGINE
 %define LLM_INFO_NAME_PTR 0
+%define LLM_OPS_SET_JSON 80
 %define TH_YOU_FG 0
 %macro say 1
 %endmacro
@@ -41,6 +42,8 @@ _start:
     je .with_stop_ov
     cmp byte [rsi],'q'
     je .with_echo
+    cmp byte [rsi],'j'
+    je .with_json_echo
     jmp .slot
 .with_fb:
     ; argv[1] = "s0" (RGBX), "s1" (BGRX), or "s2" (BitMask RGB565-in-32bit),
@@ -100,6 +103,16 @@ _start:
     mov ecx,32
     rep movsb
     lea rdi,[fixture_generate_role]
+    call http_register_engine
+    jmp .slot_conn
+.with_json_echo:
+    lea rsi,[fixture_token]
+    lea rdi,[http_token]
+    mov ecx,32
+    rep movsb
+    lea rax,[fixture_set_json_stub]
+    mov [llm_ops_table+LLM_OPS_SET_JSON],rax
+    lea rdi,[fixture_generate_json_flag]
     call http_register_engine
     jmp .slot_conn
 .with_model:
@@ -172,6 +185,11 @@ test_tools:
     call http_tools_allowed
     cmp eax,1
     jne fail
+    mov byte [http_req_json],1
+    call http_tools_allowed
+    test eax,eax
+    jnz fail
+    mov byte [http_req_json],0
     inc edi
     call http_tools_allowed
     test eax,eax
@@ -221,6 +239,20 @@ test_sampling:
     SAMPLING_GOT __?float32?__(0.6),__?float32?__(0.9),40
     SAMPLING_REQ 0,-1,0,0               ; temperature 0 = greedy
     SAMPLING_GOT 0,0,0
+    mov byte [http_req_json],1          ; JSON mode: greedy becomes the sampler with top-k 1
+    SAMPLING_REQ 0,-1,0,0
+    SAMPLING_GOT __?float32?__(1.0),0,1
+    SAMPLING_REQ 1500,0,5,0
+    SAMPLING_GOT __?float32?__(1.0),0,1
+    mov dword [agent_temp_milli],0      ; ... also when greedy is the console's setting
+    SAMPLING_REQ -1,-1,0,0
+    SAMPLING_GOT __?float32?__(1.0),0,1
+    mov dword [agent_temp_milli],600
+    SAMPLING_REQ -1,-1,0,0              ; otherwise the sampler is set up as usual
+    SAMPLING_GOT __?float32?__(0.6),0,0
+    SAMPLING_REQ 700,900,40,0
+    SAMPLING_GOT __?float32?__(0.7),__?float32?__(0.9),40
+    mov byte [http_req_json],0
     SAMPLING_REQ 1500,0,0,0             ; top_p 0 = greedy whatever the temperature
     SAMPLING_GOT 0,0,0
     mov qword [samp_req+HREQ_SEED],0
@@ -258,6 +290,33 @@ llm_hal_set_sampling:
 
 ; An engine that answers with the sampling fields it was handed:
 ; "t=<milli> p=<milli> k=<n> s=<0/1> seed=<n>" (4294967295 = not given).
+fixture_set_json_stub:
+    ret
+
+fixture_generate_json_flag:
+    push r12
+    push r14
+    mov r12,rdi
+    mov qword [rsi+HSTAT_PROMPT_TOKS],1
+    mov qword [rsi+HSTAT_COMP_TOKS],1
+    mov qword [rsi+HSTAT_TPS10],0
+    mov qword [rsi+HSTAT_FINISH],0
+    lea rdi,[echo_buf]
+    lea r14,[rdi+32]
+    lea rsi,[k_echo_json]
+    call http_buf_puts
+    movzx eax,byte [http_req_json]
+    call http_buf_u64
+    lea rsi,[echo_buf]
+    sub rdi,rsi
+    mov rdx,[r12+HREQ_CB_CTX]
+    xchg rdi,rsi
+    call [r12+HREQ_STREAM_CB]
+    mov eax,1
+    pop r14
+    pop r12
+    ret
+
 fixture_generate_echo:
     push rbx
     push r12
@@ -588,6 +647,7 @@ k_echo_p:    db ' p=',0
 k_echo_k:    db ' k=',0
 k_echo_s:    db ' s=',0
 k_echo_seed: db ' seed=',0
+k_echo_json: db 'json=',0
 
 section .data
 rx: times TCP_RX_BUF_CAP db 0
