@@ -212,9 +212,15 @@ for l in range(L):
 
 # ---- tokenizer section sanity (layout per export_weights.build_tokenizer_blob)
 tb = H["off_tok"]
-b2t, offs, tbytes, ht = struct.unpack_from("<QQQQ", bytes(mm[tb:tb + 32]))
-n_tok_end = tb + ht  # blob start of merge table
-reg("tokenizer", tb, (ht - 0) + (1 << HT_BITS) * 16 + 0)  # tokenizer blob ends at its merge table end
+if tb + 32 > fsize:
+    sys.exit("tokenizer header outside file")
+b2t, offs, tbytes, ht = struct.unpack_from("<QQQQ", mm, tb)
+end = ht + (1 << HT_BITS) * 16
+reg("tokenizer", tb, end)
+if not (32 <= b2t and b2t + 256 * 4 <= offs and offs + 4 * (vocab + 1) <= tbytes <= ht
+        and tb + end <= fsize and all(x % 64 == 0 for x in (b2t, offs, tbytes, ht))):
+    check(False, "invalid tokenizer section bounds")
+    sys.exit(1)
 offs_arr = np.asarray(mm[tb + offs: tb + offs + 4 * (vocab + 1)]).view("<u4")
 tokb = lambda i: bytes(mm[tb + tbytes + offs_arr[i]: tb + tbytes + offs_arr[i + 1]])
 for tid, expect in ((TOK["user"], b"user"), (TOK["assistant"], b"assistant"), (TOK["im_end"], b"<|im_end|>"),
