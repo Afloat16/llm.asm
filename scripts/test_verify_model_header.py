@@ -55,3 +55,11 @@ class CorruptionTests(unittest.TestCase):
             self.data[offset] ^= 1
             self.verify("normalization epsilon or RoPE theta")
             self.data[offset] ^= 1
+
+    def test_v4_embedding_flag(self):
+        self.data[60] |= 16
+        self.verify("invalid Qwen3.5 base flags")
+
+    def test_reserved_extension(self):
+        self.data[172] = 1
+        self.verify("reserved v3 header bytes")

@@ -48,7 +48,8 @@ def check(cond, msg):
 
 check(hdr[:4] == b"ASML" and H["version"] == 3, "magic/version")
 check(H["file_size"] == fsize, f"header file_size {H['file_size']} != actual {fsize}")
-check(not any(hdr[216:256]), "reserved header bytes 216..255 nonzero")
+check(not any(hdr[120:128] + hdr[172:176] + hdr[216:256]), "reserved v3 header bytes nonzero")
+check(H["flags"] & 2 and not H["flags"] & ~7, "invalid Qwen3.5 base flags")
 
 # ---- HF side
 cfg = json.load(open(os.path.join(hf_dir, "config.json")))
