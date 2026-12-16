@@ -86,8 +86,16 @@ rowb = lambda K: K + (K // 32) * SB
 rowb4 = lambda K: K // 2 + K // 16  # Q4_0: packed nibbles + fp16 scales
 
 # ---- descriptor table
-tab = bytes(mm[H["off_table"]:H["off_table"] + 136 * L])
+table = H["off_table"]
+if table < 256 or table % 64 or table + 136 * L > fsize:
+    check(False, "invalid descriptor table extent")
+    sys.exit(1)
+tab = bytes(mm[table:table + 136 * L])
 descs = [struct.unpack_from("<II16Q", tab, 136 * l) for l in range(L)]
+for l, desc in enumerate(descs):
+    check(desc[0] == int(types[l] == "linear_attention"), f"layer {l} type vs config")
+if fails:
+    sys.exit(1)
 SLOT_NAMES = {0: {0: "in_norm", 1: "post_norm", 2: "W_proj(q|k|v|gate)", 3: "W_out(o_proj)", 4: "W_gateup", 5: "W_down", 6: "q_norm", 7: "k_norm"},
               1: {0: "in_norm", 1: "post_norm", 2: "W_proj(qkv|z)", 3: "W_out(out_proj)", 4: "W_gateup", 5: "W_down", 6: "conv_w[4][C]",
                   7: "negExpA", 8: "dt_bias", 9: "gnorm_w", 10: "W_b f32", 11: "W_a f32"}}
@@ -177,7 +185,6 @@ for l in range(L):
     d = descs[l]; s = d[2:]
     q4 = lambda slot: (d[1] >> 2 * slot & 3) == 1
     lin = types[l] == "linear_attention"
-    check(d[0] == (1 if lin else 0), f"layer {l} type")
     check(d[1] & ~0x550 == 0 and (d[1] == 0 or H["flags2"] & 4), f"layer {l} weight types 0x{d[1]:x}")
     p = f"layers.{l}."
     f32_compare("in/post_norm(1+w)", s[0], hf(p + "input_layernorm.weight") + 1.0, f"L{l}.in_norm")

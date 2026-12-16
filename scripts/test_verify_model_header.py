@@ -63,3 +63,12 @@ class CorruptionTests(unittest.TestCase):
     def test_reserved_extension(self):
         self.data[172] = 1
         self.verify("reserved v3 header bytes")
+
+    def test_short_table(self):
+        struct.pack_into("<Q", self.data, 128, len(self.data) - 64)
+        self.verify("invalid descriptor table extent")
+
+    def test_unknown_layer_type(self):
+        table = struct.unpack_from("<Q", self.data, 128)[0]
+        self.data[table] = 3
+        self.verify("layer 0 type vs config")
