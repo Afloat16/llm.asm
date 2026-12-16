@@ -135,6 +135,7 @@ def main() -> int:
         with open(tmp_path, "wb") as out:
             out.write(struct.pack("<Q", len(hb)))
             out.write(hb)
+            buf = memoryview(bytearray(min(off, CHUNK)))
             for path, group in groupby(tensors, key=lambda entry: entry[2]):
                 with open(path, "rb") as f:
                     for _, meta, _, base in group:
@@ -142,11 +143,11 @@ def main() -> int:
                         f.seek(base + start)
                         left = end - start
                         while left:
-                            buf = f.read(min(left, CHUNK))
-                            if not buf:
+                            count = f.readinto(buf[:left])
+                            if not count:
                                 raise EOFError(f"truncated shard: {path}")
-                            out.write(buf)
-                            left -= len(buf)
+                            out.write(buf[:count])
+                            left -= count
             if existing is not None:
                 os.chmod(tmp_path, existing.st_mode & 0o777)
             out.flush()
