@@ -263,7 +263,8 @@ class Checkpoint:
         out_shape = (r1 - r0,) + tuple(shape[1:])
         if dtype == "BF16":
             u16 = np.frombuffer(raw, dtype=np.uint16)
-            f32 = (u16.astype(np.uint32) << 16).view(np.float32)
+            # Widen and shift in one ufunc pass, without a second full uint32 array.
+            f32 = np.left_shift(u16, 16, dtype=np.uint32).view(np.float32)
             return f32.reshape(out_shape)
         elif dtype == "F32":
             return np.frombuffer(raw, dtype=np.float32).reshape(out_shape).copy()
