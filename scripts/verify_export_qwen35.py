@@ -14,7 +14,7 @@ import json, os, struct, sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from export_weights import Checkpoint, FIB_MULT, HT_BITS, bytes_to_unicode, dequantize_q4_0_rows, tokenizer_ids  # noqa: E402
+from export_weights import Checkpoint, FIB_MULT, HT_BITS, MAX_MERGE_PROBES, bytes_to_unicode, dequantize_q4_0_rows, tokenizer_ids  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--model-dir", required=True, help="HF model directory (config.json, safetensors, tokenizer.json)")
@@ -240,20 +240,19 @@ alphabet = bytes_to_unicode()
 byte_ids = np.frombuffer(mm, dtype="<u4", count=256, offset=tb + b2t)
 check(np.array_equal(byte_ids, [vcb[alphabet[b]] for b in range(256)]), "byte-to-token mapping")
 bad = 0
-rng = np.random.default_rng(0)
-ranks = list(range(min(3000, len(merges))))
-if merges:
-    ranks += list(rng.integers(0, len(merges), 20000))
+ranks = range(len(merges))
 for rank in ranks:
     a_, b_ = merges[rank].split(" ") if isinstance(merges[rank], str) else merges[rank]
     key = (vcb[a_] << 32) | vcb[b_]
     slot = ((key * FIB_MULT) & 0xFFFFFFFFFFFFFFFF) >> (64 - HT_BITS)
-    for _ in range(64):
+    for _ in range(MAX_MERGE_PROBES):
         if htarr[slot]["r"] == 0xFFFFFFFF:
             bad += 1; break
         if htarr[slot]["k"] == key:
             bad += htarr[slot]["r"] != rank or htarr[slot]["m"] != vcb[a_ + b_]; break
         slot = (slot + 1) & ((1 << HT_BITS) - 1)
+    else:
+        bad += 1
 check(bad == 0, f"{bad} merge-table lookups wrong")
 print(f"\ntokenizer: id bytes OK, {len(ranks)} merge lookups via Fibonacci probe OK" if bad == 0 else "")
 

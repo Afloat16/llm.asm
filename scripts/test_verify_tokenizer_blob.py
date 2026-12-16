@@ -62,3 +62,12 @@ class CorruptionTests(unittest.TestCase):
     def test_byte_mapping(self):
         self.data[self.tb + self.b2t] ^= 1
         self.verify("byte-to-token mapping")
+
+    def test_exhausted_probe(self):
+        vocab = json.loads((self.model / "tokenizer.json").read_text())["model"]["vocab"]
+        key = (vocab["a"] << 32) | vocab["b"]
+        slot = ((key * ew.FIB_MULT) & 0xffffffffffffffff) >> (64 - ew.HT_BITS)
+        for i in range(ew.MAX_MERGE_PROBES):
+            off = self.tb + self.ht + ((slot + i) & ew.HT_MASK) * 16
+            struct.pack_into("<QII", self.data, off, key + 1, 264, 0)
+        self.verify("1 merge-table lookups wrong")
