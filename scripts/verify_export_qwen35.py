@@ -135,9 +135,14 @@ def q8_compare(cls, off, mats_fn, M, K, name, q4=False):
         check(np.all(block_error[~ok] <= amax[~ok]), f"{name}: tiny-block absolute error exceeds amax")
         tiny[0] += int(((amax > 0) & ~ok).sum())
         mx_abs = max(mx_abs, float(block_error.max()))
-        if ok.any():
+        if ok.all():
+            mx_steps = max(mx_steps, float((block_error / step).max()))
+        elif ok.any():
             mx_steps = max(mx_steps, float((block_error[ok] / step[ok]).max()))
-        num += float((err[ok].astype(np.float64) ** 2).sum()); den += float((w[ok].astype(np.float64) ** 2).sum())
+            err, w = err[ok], w[ok]
+        else:
+            continue
+        num += float((err.astype(np.float64) ** 2).sum()); den += float((w.astype(np.float64) ** 2).sum())
     rec(cls, max_abs=mx_abs, max_steps=mx_steps, rel=(num / max(den, 1e-30)) ** 0.5)
     stats[cls]["tiny"] = stats[cls].get("tiny", 0) + tiny[0]
 
