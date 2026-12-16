@@ -11,6 +11,7 @@ fresh data offsets. On success, the output file is replaced atomically. An
 output symlink is followed to its target.
 """
 import json
+import math
 import os
 from pathlib import Path
 import stat
@@ -19,6 +20,14 @@ import sys
 import tempfile
 
 CHUNK = 1 << 24
+
+# Preserve pass-through for future dtypes whose storage layout we do not know.
+ELEMENT_BYTES = {
+    "BOOL": 1, "U8": 1, "I8": 1, "F8_E4M3": 1, "F8_E5M2": 1, "F8_E8M0": 1,
+    "U16": 2, "I16": 2, "F16": 2, "BF16": 2,
+    "U32": 4, "I32": 4, "F32": 4,
+    "U64": 8, "I64": 8, "F64": 8, "C64": 8,
+}
 
 
 def main() -> int:
@@ -93,6 +102,16 @@ def main() -> int:
         data_size, ranges = layouts[path]
         if end > data_size:
             print(f"truncated shard: {path!r} (tensor {name!r} data_offsets)", file=sys.stderr)
+            return 2
+        dtype, shape = meta.get("dtype"), meta.get("shape")
+        if not (isinstance(dtype, str) and dtype and isinstance(shape, list)
+                and all(type(d) is int and d >= 0 for d in shape)):
+            print(f"invalid dtype or shape for tensor {name!r} in {path!r}", file=sys.stderr)
+            return 2
+        width = ELEMENT_BYTES.get(dtype)
+        if width is not None and math.prod(shape) * width != end - start:
+            print(f"data_offsets disagree with {dtype} shape {shape} for tensor {name!r} in {path!r}",
+                  file=sys.stderr)
             return 2
         ranges.append((start, end, name))
         out_header[name] = {
