@@ -71,6 +71,10 @@ if fails:
     sys.exit(1)
 types = cfgj["layer_types"]
 check(H["type_mask"] == sum(1 << l for l, t in enumerate(types) if t == "linear_attention"), "layer_type_mask")
+rope = cfgj.get("rope_parameters", {})
+theta = rope["rope_theta"] if "rope_theta" in rope else cfgj["rope_theta"]
+check(hdr[40:48] == struct.pack("<ff", float(cfgj["rms_norm_eps"]), float(theta)),
+      "normalization epsilon or RoPE theta vs config")
 rot = int(cfgj["head_dim"] * cfgj.get("rope_parameters", {}).get("partial_rotary_factor", 1.0))
 check(H["rot"] == rot and H["flags2"] & ~4 == (2 | int(gate)) and H["conv_k"] == cfgj["linear_conv_kernel_dim"]
       and (H["n_lk"], H["n_lv"], H["lk"], H["lv"]) == (Hk, Hv, Dk, Dv), "linear/rotary header fields vs config")

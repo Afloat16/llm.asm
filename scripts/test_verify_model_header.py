@@ -49,3 +49,9 @@ class CorruptionTests(unittest.TestCase):
     def test_missing_embedding_rows(self):
         struct.pack_into("<I", self.data, 32, 500)
         self.verify("vocabulary size vs config")
+
+    def test_numerical_config(self):
+        for offset in (40, 44):
+            self.data[offset] ^= 1
+            self.verify("normalization epsilon or RoPE theta")
+            self.data[offset] ^= 1
