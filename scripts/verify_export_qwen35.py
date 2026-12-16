@@ -115,7 +115,7 @@ def q8_compare(cls, off, mats_fn, M, K, name, q4=False):
     for r0 in range(0, M, 4096):
         r1 = min(M, r0 + 4096)
         raw = np.asarray(mm[off + r0 * rowb(K): off + r1 * rowb(K)]).reshape(r1 - r0, rowb(K))
-        q = raw[:, :K].view(np.int8).reshape(r1 - r0, nb, 32).astype(np.float32)
+        q = raw[:, :K].view(np.int8).reshape(r1 - r0, nb, 32)
         sc = raw[:, K:].copy().view("<f2" if SB == 2 else "<f4").astype(np.float32).reshape(r1 - r0, nb)
         deq = q * sc[:, :, None]
         w = mats_fn(r0, r1).reshape(r1 - r0, nb, 32)
