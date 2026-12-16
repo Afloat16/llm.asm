@@ -63,7 +63,11 @@ def main() -> int:
                 print(f"truncated shard header in {path!r}", file=sys.stderr)
                 return 2
             # Keep duplicate names visible and distinguish objects from JSON arrays.
-            header = json.loads(f.read(n), object_pairs_hook=tuple)
+            try:
+                header = json.loads(f.read(n), object_pairs_hook=tuple)
+            except ValueError as exc:
+                print(f"invalid shard header in {path!r}: {exc}", file=sys.stderr)
+                return 2
             layouts[path] = (size - (8 + n), [])
         if not isinstance(header, tuple):
             print(f"expected a header object in {path!r}", file=sys.stderr)
