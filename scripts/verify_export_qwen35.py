@@ -222,6 +222,9 @@ if not (32 <= b2t and b2t + 256 * 4 <= offs and offs + 4 * (vocab + 1) <= tbytes
     check(False, "invalid tokenizer section bounds")
     sys.exit(1)
 offs_arr = np.asarray(mm[tb + offs: tb + offs + 4 * (vocab + 1)]).view("<u4")
+if offs_arr[0] != 0 or np.any(offs_arr[1:] < offs_arr[:-1]) or int(offs_arr[-1]) > ht - tbytes:
+    check(False, "invalid token byte offsets")
+    sys.exit(1)
 tokb = lambda i: bytes(mm[tb + tbytes + offs_arr[i]: tb + tbytes + offs_arr[i + 1]])
 for tid, expect in ((TOK["user"], b"user"), (TOK["assistant"], b"assistant"), (TOK["im_end"], b"<|im_end|>"),
                     (TOK["im_start"], b"<|im_start|>"), (TOK["think_end"], b"</think>"), (TOK["nl"], b"\n"), (TOK["nl2"], b"\n\n")):

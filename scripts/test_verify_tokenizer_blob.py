@@ -50,3 +50,7 @@ class CorruptionTests(unittest.TestCase):
     def test_overlapping_sections(self):
         struct.pack_into("<Q", self.data, self.tb, self.offsets)
         self.verify("invalid tokenizer section bounds")
+
+    def test_backward_span(self):
+        struct.pack_into("<I", self.data, self.tb + self.offsets + 8, 0)
+        self.verify("invalid token byte offsets")
