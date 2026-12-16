@@ -229,9 +229,10 @@ tokb = lambda i: bytes(mm[tb + tbytes + offs_arr[i]: tb + tbytes + offs_arr[i + 
 for tid, expect in ((TOK["user"], b"user"), (TOK["assistant"], b"assistant"), (TOK["im_end"], b"<|im_end|>"),
                     (TOK["im_start"], b"<|im_start|>"), (TOK["think_end"], b"</think>"), (TOK["nl"], b"\n"), (TOK["nl2"], b"\n\n")):
     check(tokb(tid) == expect, f"tok {tid} bytes {tokb(tid)!r} != {expect!r}")
+expected_ids = tokenizer_ids(tok_json, os.path.join(hf_dir, "tokenizer_config.json"))
+for name, value in TOK.items():
+    check(value == expected_ids[name], f"tokenizer id {name}: {value} != {expected_ids[name]}")
 check(H["eos1"] == TOK["im_end"] and H["eos2"] == TOK["endoftext"], "EOS ids")
-check(TOK["argmax_limit"] == tokenizer_ids(tok_json, os.path.join(hf_dir, "tokenizer_config.json"))["argmax_limit"],
-      f"argmax_limit {TOK['argmax_limit']}")
 htarr = np.asarray(mm[tb + ht: tb + ht + (1 << HT_BITS) * 16]).view(np.dtype([("k", "<u8"), ("m", "<u4"), ("r", "<u4")]))
 tj = json.load(open(tok_json))
 vcb = tj["model"]["vocab"]; merges = tj["model"]["merges"]

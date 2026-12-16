@@ -54,3 +54,7 @@ class CorruptionTests(unittest.TestCase):
     def test_backward_span(self):
         struct.pack_into("<I", self.data, self.tb + self.offsets + 8, 0)
         self.verify("invalid token byte offsets")
+
+    def test_think_start(self):
+        struct.pack_into("<I", self.data, 188, 0)
+        self.verify("tokenizer id think_start")
