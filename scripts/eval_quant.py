@@ -142,8 +142,14 @@ class Bf16Ref:
         N = len(tokens)
         embed_name = "model.embed_tokens.weight"
         token_ids, inverse = np.unique(tokens, return_inverse=True)
-        emb = np.concatenate([self.checkpoint.read_rows_f32(embed_name, int(t), int(t) + 1)
-                              for t in token_ids], axis=0)
+        # Unique IDs are sorted. Read adjacent rows together without spanning gaps.
+        emb = np.empty((len(token_ids), D), dtype=np.float32)
+        start = 0
+        for stop in range(1, len(token_ids) + 1):
+            if stop == len(token_ids) or token_ids[stop] != token_ids[stop - 1] + 1:
+                emb[start:stop] = self.checkpoint.read_rows_f32(
+                    embed_name, int(token_ids[start]), int(token_ids[stop - 1]) + 1)
+                start = stop
         if self.fq:
             emb = self.embed(emb)  # Quantize repeated token IDs only once.
         h = emb[inverse]

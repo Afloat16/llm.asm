@@ -102,6 +102,19 @@ class ActivationCalibrationTests(unittest.TestCase):
         self.assertEqual(allocations, [], "calibration allocated full-vocabulary logits that it discards")
         self.assertNotIn("model.norm.weight", reference.checkpoint.reads)
 
+    def test_adjacent_embedding_rows_share_one_read_without_reading_gaps(self):
+        ref = MemoryReference()
+        tokens = [7, 1, 3, 2, 7, 8, 1]
+        with patch.object(ref.checkpoint, "read_rows_f32", wraps=ref.checkpoint.read_rows_f32) as read:
+            ref.logits(tokens, compute_logits=False)
+        name = "model.embed_tokens.weight"
+        self.assertEqual([c.args[1:] for c in read.call_args_list if c.args[0] == name],
+                         [(1, 4), (7, 9)])
+        emb = ref.checkpoint.tensors[name][tokens]
+        norm = (emb / np.sqrt(np.mean(emb.astype(np.float64) ** 2, axis=1, keepdims=True)
+                              + ref.cfg["rms_norm_eps"])).astype(np.float32)
+        np.testing.assert_array_equal(ref.stats["0.qkv"], np.sum(norm.astype(np.float64) ** 2, axis=0))
+
     def test_activation_only_pass_matches_full_forward_statistics(self):
         reference = MemoryReference()
         tokens = [3, 1, 3]
