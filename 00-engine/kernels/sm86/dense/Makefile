@@ -7,6 +7,18 @@ SHARED    := ../../../../shared
 BUILD     := build
 NASMFLAGS := -Werror -f elf64 -I. -I../../../runtime/http-server -I$(SHARED)
 NASMFLAGS += $(SASS_DEFINES)
+# SM86 decode GEMVs with 128-bit loads and the Q4_K header plane (A10G: faster
+# than llama.cpp CUDA decode). Q4K_VEC=0 builds the previous kernels.
+Q4K_VEC ?= 1
+Q4K_DEFINES :=
+ifeq ($(Q4K_VEC),1)
+ifeq ($(findstring SASS_SM120,$(SASS_DEFINES)),)
+Q4K_DEFINES := -DQ4K_VEC -DQ4K_COMPACT
+endif
+endif
+NASMFLAGS += $(Q4K_DEFINES)
+# test_gguf_loader.py checks the Q4_K row layout the loader was built with.
+Q4K_TEST_FLAGS := $(if $(findstring Q4K_COMPACT,$(Q4K_DEFINES)),--q4k-compact)
 # SSE2=1: x86-64 baseline host code (no AVX, AVX2, FMA, F16C or BMI), for hosts
 # such as Westmere-EP. The GPU kernels are the same; `make verify-sse2` builds
 # with SSE2=1 and fails on any instruction newer than SSE2.
@@ -47,16 +59,20 @@ $(BUILD)/sass.flags: FORCE | $(BUILD)
 $(BUILD)/isa.flags: FORCE | $(BUILD)
 	@echo 'SSE2=$(SSE2)' | cmp -s - $@ || echo 'SSE2=$(SSE2)' > $@
 
-$(BUILD)/kernels_sm86.o: kernels_sm86.asm $(BUILD)/sass.flags kernels_sample_sm86.inc kernels_prefill_sm86.asm matvec_128.inc sass_sm86.inc q4k/sass_q4k_ext.inc q4k/kernels_q4k_sm86.asm q4k/kernels_q4k_prefill_sm86.asm q4k/kernels_q4k_dp4a_sm86.asm | $(BUILD)
+# Rebuild the objects that read the Q4K_* defines when Q4K_VEC changes.
+$(BUILD)/q4k.flags: FORCE | $(BUILD)
+	@echo '$(Q4K_DEFINES)' | cmp -s - $@ || echo '$(Q4K_DEFINES)' > $@
+
+$(BUILD)/kernels_sm86.o: kernels_sm86.asm $(BUILD)/sass.flags kernels_sample_sm86.inc kernels_prefill_sm86.asm matvec_128.inc sass_sm86.inc q4k/sass_q4k_ext.inc q4k/kernels_q4k_sm86.asm q4k/kernels_q4k_prefill_sm86.asm q4k/kernels_q4k_dp4a_sm86.asm q4k/kernels_q4k_vec_sm86.inc q4k/kernels_kq_imma_sm86.inc | $(BUILD)
 	$(NASM) $(NASMFLAGS) -o $@ $<
 
-$(BUILD)/gguf_loader.o: gguf_loader.asm gguf_consts.inc $(SHARED)/constants.inc $(SHARED)/sse2_compat.inc $(SHARED)/f16_sse2.inc $(BUILD)/isa.flags | $(BUILD)
+$(BUILD)/gguf_loader.o: gguf_loader.asm gguf_consts.inc $(SHARED)/constants.inc $(SHARED)/sse2_compat.inc $(SHARED)/f16_sse2.inc $(BUILD)/isa.flags $(BUILD)/q4k.flags | $(BUILD)
 	$(NASM) $(NASMFLAGS) -o $@ $<
 
 $(BUILD)/tokenizer_gguf.o: tokenizer_gguf.asm pretokenizer.inc unicode_categories.inc $(SHARED)/constants.inc | $(BUILD)
 	$(NASM) $(NASMFLAGS) -o $@ $<
 
-$(BUILD)/gpu_model.o: gpu_model.asm $(BUILD)/sass.flags $(BUILD)/isa.flags gguf_consts.inc nvrm_consts.inc $(SHARED)/constants.inc | $(BUILD)
+$(BUILD)/gpu_model.o: gpu_model.asm $(BUILD)/sass.flags $(BUILD)/isa.flags $(BUILD)/q4k.flags gguf_consts.inc nvrm_consts.inc $(SHARED)/constants.inc | $(BUILD)
 	$(NASM) $(NASMFLAGS) -o $@ $<
 
 $(BUILD)/main.o: main.asm $(BUILD)/sass.flags $(BUILD)/isa.flags prompt_file.inc chat_io.inc $(SHARED)/constants.inc | $(BUILD)
@@ -85,7 +101,7 @@ $(BUILD)/test_gguf_loader: $(BUILD)/test_gguf_loader.o $(BUILD)/math.o $(BUILD)/
 	$(LD) $(LDFLAGS) -o $@ $^
 
 test-gguf-cpu: $(BUILD)/test_gguf_loader
-	python3 test_gguf_loader.py $<
+	python3 test_gguf_loader.py $< $(Q4K_TEST_FLAGS)
 
 test-sampling: $(BUILD)/sampling.o $(BUILD)/math.o $(BUILD)/syscalls.o
 	$(LD) -shared -Bsymbolic -z noexecstack -o $(BUILD)/test-sampling.so $^
@@ -135,7 +151,7 @@ test-sse2-westmere:
 	$(MAKE) BUILD=$(WESTMERE_BUILD) SSE2=1 test-gguf-cpu test-sampling test-f16-sse2
 	printf '#!/bin/sh\nexec $(QEMU) %s "$$@"\n' "$(abspath $(WESTMERE_BUILD))/test_gguf_loader" > $(WESTMERE_BUILD)/test_gguf_loader.westmere
 	chmod +x $(WESTMERE_BUILD)/test_gguf_loader.westmere
-	python3 test_gguf_loader.py $(WESTMERE_BUILD)/test_gguf_loader.westmere
+	python3 test_gguf_loader.py $(WESTMERE_BUILD)/test_gguf_loader.westmere $(Q4K_TEST_FLAGS)
 	$(QEMU) $$(command -v python3) test_sampling.py $(WESTMERE_BUILD)/test-sampling.so
 	$(QEMU) $$(command -v python3) test_f16_sse2.py $(WESTMERE_BUILD)/test-f16-sse2.so
 
