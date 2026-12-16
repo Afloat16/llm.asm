@@ -56,10 +56,15 @@ def main() -> int:
     layouts = {}  # shard path -> (payload size, tensor ranges)
     for path in shards:
         with open(path, "rb") as f:
-            (n,) = struct.unpack("<Q", f.read(8))
+            size = os.fstat(f.fileno()).st_size
+            prefix = f.read(8)
+            n = int.from_bytes(prefix, "little")
+            if len(prefix) != 8 or n > size - 8:
+                print(f"truncated shard header in {path!r}", file=sys.stderr)
+                return 2
             # Keep duplicate names visible and distinguish objects from JSON arrays.
             header = json.loads(f.read(n), object_pairs_hook=tuple)
-            layouts[path] = (os.fstat(f.fileno()).st_size - (8 + n), [])
+            layouts[path] = (size - (8 + n), [])
         if not isinstance(header, tuple):
             print(f"expected a header object in {path!r}", file=sys.stderr)
             return 2
