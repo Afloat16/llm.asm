@@ -10,6 +10,9 @@
 .equ SYS_munmap,            73
 .equ SYS_exit,              1
 .equ SYS_open,              5
+    .ifdef THREADS
+.equ MAX_THREADS,           16
+    .endif
 .equ PROT_READ,             1
 .equ PROT_RW,               3
 .equ MAP_PRIVATE,           2

@@ -23,6 +23,12 @@ ARM_ASFLAGS += --defsym PREFILL=1
 OBJECTS += prefill
 endif
 
+ifeq ($(TEXT),1)
+ARM_BUILD := $(ARM_BUILD)/text
+ARM_ASFLAGS += --defsym TEXT=1
+OBJECTS += text
+endif
+
 all: $(ARM_BUILD)/asm-llm
 
 $(ARM_BUILD):

@@ -5,23 +5,24 @@
  */
     .include "constants.inc"
     .equ SYS_clone, 220
+    .equ SYS_mprotect, 226
     .equ SYS_futex, 98
     .equ SYS_sched_yield, 124
     .equ FUTEX_WAIT_PRIVATE, 128
     .equ FUTEX_WAKE_PRIVATE, 129
     .equ SLOT, 128
     .equ STACK, 16384
+    .equ GUARD, 65536
 
     .bss
     .balign 128
 count:  .skip 128
 slots:  .skip SLOT * (MAX_THREADS - 1)
-stacks: .skip STACK * (MAX_THREADS - 1)
 
     .text
     .global start_workers, __wrap_matmul_q8_0_range
 
-/* x0 = total threads, 0 for default. Returns 0 or a negative clone error.
+/* x0 = total threads, 0 for default. Returns 0 or a negative syscall error.
  * Clobbers x0-x12. Failure is fatal to the request, including partial startup.
  * The CLI uses exit_group on every exit, including the test logits wrapper.
  */
@@ -30,10 +31,28 @@ start_workers:
     b.ls    .Lsingle
     sub     x9, x0, #1
     adr     x10, slots
-    adr     x11, stacks
     mov     x12, x9
 .Lspawn:
-    add     x11, x11, #STACK
+    /* Map a private stack per worker. GUARD is aligned for 4, 16 and
+     * 64 KiB Linux pages. Only the top STACK bytes below the initial SP
+     * are writable. All mappings live until exit_group, even on error. */
+    mov     x0, xzr
+    mov     x1, #GUARD
+    add     x1, x1, #STACK
+    mov     x2, xzr                     /* PROT_NONE */
+    mov     x3, #MAP_PRIV_ANON
+    mov     x4, #-1
+    mov     x5, xzr
+    mov     x8, #SYS_mmap
+    svc     #0
+    tbnz    x0, #63, .Lreturn
+    add     x0, x0, #GUARD
+    add     x11, x0, #STACK
+    mov     x1, #STACK
+    mov     x2, #PROT_RW
+    mov     x8, #SYS_mprotect
+    svc     #0
+    tbnz    x0, #63, .Lreturn
     mov     x0, #0xf00
     movk    x0, #5, lsl #16                /* VM | FS | FILES | SIGHAND | THREAD | SYSVSEM */
     mov     x1, x11

@@ -31,15 +31,28 @@ Decode reuses a persistent on-device graph with a single submission per token. C
 | Option | Behavior |
 | --- | --- |
 | `--kv-fp16`, `--kv-fp32` | Select the precision of the attention cache. FP16 is the default. |
-| `--max-seq N` | Allocate up to 65,536 positions. The default is 4,096. |
+| `--max-seq N` | Allocate up to 65,536 positions. The default is 4,096. If the attention cache does not fit, the error names the largest `--max-seq` that fits in the free VRAM. |
 | `--prefill-chunk N` | Set the maximum prompt chunk from 1 to 512 tokens. |
 | `--prefill-imma`, `--prefill-hmma` | Select the default packed Q8 path or the original floating-point projection path. |
+| `--no-kq-gemm` | SM86/SM89: run K-quant projections on the previous kernels, without the int8 GEMMs and GEMVs on the stored GGUF blocks, the combined alpha and beta projection, or the Q8_1 copy from general-width norms. For comparisons. |
 | `--temp T` | Zero selects device greedy argmax. Positive values enable sampling. |
 | `--top-k K`, `--top-p P` | Keep the highest K logits, then the shortest prefix whose mass reaches P. Defaults are 40 and 1. K=0 includes the entire vocabulary. |
 | `--seed N` | Repeat a sampling stream with a seed from 0 to 4,294,967,295. The unseeded sampler uses Linux `getrandom`. |
 | `--repeat-penalty R` | Apply a positive sign-aware penalty once per distinct ID in the last 64 committed tokens, including the prompt. The default is 1. |
 
 Chat accepts one user message per line. `/stats` prints the position, capacity, layer counts and allocated state bytes. `/clear` resets the conversation and recurrent state. `/quit` exits. The default template opens a reasoning block. `--no-think` closes it before generation. `--raw` accepts preformatted text and Qwen control tokens.
+
+## Repeat a raw serving prompt
+
+Build with `make BUILD=build/replay SASS_DEFINES=-DSERVE_REPLAY` and use
+`--serve-abi`. An identical, nonempty BEGIN reuses the last prompt's token
+IDs after an exact byte comparison. Temperature and generation limits are
+read on every request. This saves tokenization only: the model still runs
+prefill and READY reports zero cached KV tokens.
+
+The process retains up to 128 KiB of raw prompt data. Use one process per
+trust boundary. Run `python3 -B tests/test_serve_replay.py` without a GPU
+to compare prefill IDs, encoder calls and reply bytes with the default path.
 
 ## Optional SM120 DeltaNet tails
 
@@ -64,6 +77,37 @@ python3 tests/test_model.py build/qwen35 --gpu 1
 python3 tests/test_parity.py build/qwen35 "$MODEL" --gpu 1 --kv-fp16 --dense "$DENSE_MODEL"
 python3 tests/test_chat.py build/qwen35 "$MODEL" --gpu 1 --kv-fp16 --long-tokens 8192
 python3 tests/test_sampling.py build/qwen35 "$MODEL" --gpu 1
+make test-long-prefill MODEL="$MODEL" GPU=1 [PLE="$PLE"]
+make SASS_DEFINES=-DSASS_SM120 test-mtp MODEL="$QWEN4" PLE="$PLE" GPU=1
 ```
 
 `--tokenize` emits decimal IDs. Token-ID files use little-endian unsigned 32-bit integers. `--tokens` prints generated IDs and `--dump-logits` writes the final full-vocabulary FP32 vector. Tokenization and detokenization run on the host. `--bench` times prompt processing at 128 and 512 tokens and generation at 64 and 128 tokens after warmup. The report includes the commands for hardware timestamps and pinned CUDA reference checks.
+
+## Qwen4 resident prompt checkpoint
+
+Build with `make BUILD=build/prefix SASS_DEFINES=-DSERVE_PREFIX` and launch
+`build/prefix/qwen35 -m "$MODEL" --ple-gguf "$PLE" --gpu 0 --serve-abi`.
+The last successful BEGIN owns one checkpoint. NEXT and CANCEL preserve it.
+READY reports the reused token count. An identical prompt skips prefill;
+an extension reuses the previous prompt only if it ended at a prefill chunk
+boundary. Other inputs take the cold path to preserve reduction order.
+
+The checkpoint keeps the original KV rows in place. It requires an extra
+`nlinear * (conv_bytes + ssm_bytes) + 40 * hc_dim` bytes of VRAM before
+allocator rounding for DeltaNet, PLE history and the final residual.
+Allocation failure disables reuse. The engine still runs the head on a hit.
+Use one process per trust boundary: timings and cached counts reveal reuse.
+
+Run the controller test without a GPU:
+
+```sh
+mkdir -p build
+nasm -Werror -felf64 -I./ tests/test_serve_prefix.asm -o build/prefix-test.o
+ld -z noexecstack build/prefix-test.o -o build/prefix-test
+build/prefix-test
+```
+
+For hardware verification, send the same greedy BEGIN twice in one process,
+consuming NEXT through END each time. Check the second READY for a full hit
+and compare every TOKEN frame with a stock cold run using identical MTP,
+context and prefill options.

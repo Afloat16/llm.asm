@@ -12,8 +12,12 @@ Boots straight onto an RTX 3090 from UEFI with **zero Linux, zero CUDA, zero NVI
 [![Dependencies](https://img.shields.io/badge/runtime%20deps-0%20libc%20%C2%B7%200%20CUDA%20%C2%B7%200%20Linux-22d3ee?style=flat-square)](CONTRIBUTING.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square)](LICENSE)
 [![GitHub stars](https://img.shields.io/github/stars/alesha-pro/llm.asm?style=flat-square&color=a78bfa)](https://github.com/alesha-pro/llm.asm/stargazers)
+[![X / Twitter](https://img.shields.io/badge/X-@superalesha-000000?style=flat-square&logo=x&logoColor=white)](https://x.com/superalesha)
+[![Sister Repo: weird-silicon](https://img.shields.io/badge/sister%20repo-weird--silicon-ec4899?style=flat-square)](https://github.com/alesha-pro/weird-silicon)
 
 [Flagship OS](#beyond-the-os-self-evolving-bare-metal-ai) · [Performance](#verified-bare-metal-performance) · [Architecture](#boot-to-gpu-to-app-architecture) · [Quick Start](#quick-start) · [What Else Is in This Repo](#what-else-is-in-this-repo) · [Ecosystem](#ecosystem) · [Contributing](#contributing)
+
+Also check out [**`alesha-pro/weird-silicon`**](https://github.com/alesha-pro/weird-silicon) for 5 more hardware-level AI experiments (H.264 decoder CNNs, Linux MMU page-table fine-tuning, 0-VRAM `LOP3.LUT` SASS nets, GF(2) CRC32 code resurrection, and 7.4 kbps zero-client-AI talking heads) · Follow on X: [**`@superalesha`**](https://x.com/superalesha)
 
 <!-- Drop upcoming bare-metal Qwen4-35B-A3B live coding & hot-reload demo video/GIF here -->
 <img src="assets/llm-asm-qwen4-cyberpunk.png" alt="llm.asm running Qwen4-35B-A3B bare-metal on RTX 3090 with live cyberpunk theme and nvtop GPU HUD" width="900" />
@@ -154,7 +158,16 @@ make -C 00-engine/baremetal iso \
 make -C 00-engine iso MODEL=/path/to/Qwen3.5-35B-A3B-Q4_K_M.gguf TARGET=nvidia-ga10x OUT=llm-asm-35b.iso
 ```
 
-Write the resulting ISO to a USB drive or attach it as a UEFI CD-ROM (`q35`, `OVMF`, VFIO GPU passthrough, RAM >= `1.5x` total GGUF/PLE size, standard VGA/GOP `1280x800` + optional COM1 serial). Supported Intel `e1000`/`e1000e` NICs (`8086:100E`, `10D3`, `100F`, `1004`) and Realtek RTL8168H/RTL8111H (`10EC:8168`, MAC XID `0x541`, [PHY caveat](00-engine/README.md#option-1-build--boot-the-zero-linux-uefi-iso-any-ampere-rtx-30xx--a-series)) expose `:8080` via DHCPv4 with a `192.168.1.250/24` fallback. Protected routes require the boot bearer token; see the [LAN console and API](00-engine/baremetal/README.md#lan-console-and-api).
+Write the resulting ISO to a USB drive or attach it as a UEFI CD-ROM (`q35`, `OVMF`, VFIO GPU passthrough, system RAM as in the table below, standard VGA/GOP `1280x800` + optional COM1 serial). Supported Intel `e1000`/`e1000e` NICs (`8086:100E`, `10D3`, `100F`, `1004`) and Realtek RTL8168H/RTL8111H (`10EC:8168`, MAC XID `0x541`, [PHY caveat](00-engine/README.md#option-1-build--boot-the-zero-linux-uefi-iso-any-ampere-rtx-30xx--a-series)) expose `:8080` via DHCPv4 with a `192.168.1.250/24` fallback. Protected routes require the boot bearer token; see the [LAN console and API](00-engine/baremetal/README.md#lan-console-and-api).
+
+**System RAM (bare metal and VMs).** The loader copies the whole GGUF, and the PLE shard if there is one, from the boot drive into system RAM before it starts the GPU, and they stay there. The `22 GB` VRAM figure does not include the PLE N-gram table: the engine reads it from system RAM.
+
+| Model | Files held in RAM | Usable system RAM needed |
+|---|---|---|
+| `Qwen3.5` single GGUF (e.g. `35B-A3B` `Q4_K_M`, 20.5 GiB) | the GGUF, in one contiguous block | GGUF size + about 0.5 GiB (a 32 GB machine is fine for `35B-A3B`) |
+| `Qwen4-35B-A3B` `UD-IQ4_XS` + PLE | 19.1 GiB GGUF (one contiguous block) + 10.7 GiB PLE shard | about 30.4 GiB (31,100 MiB): a 32 GB machine fits if its firmware leaves that much free; 48 GB is the safe choice |
+
+The PLE shard does not need one free block: when none is big enough, the loader takes it in pieces and maps them as one range. If the RAM is not there, the loader stops within seconds, before the long model read, and prints how much it needs and how much it found. (Checked in QEMU/OVMF: Qwen4 boots with 31,100 MiB of guest RAM, with the PLE shard in 9 pieces, and stops with the message at 31,000 MiB.)
 
 ### 2. Build Static Linux GPU Binaries (Zero `libc`, Zero `libcuda.so`)
 
@@ -166,6 +179,8 @@ make test-cpu          # Runs HTTP server, CLI, and scheduler CPU test suites
 
 ./bin/llm-asm serve /path/to/model.gguf -- --port 8080
 ```
+
+For **AMD Radeon AI PRO R9700** (RDNA 4, `gfx1201`), run `make -C kernels/gfx1201` from `00-engine/`. The standalone `asm-llm-rdna4` engine runs dense Qwen3 GGUF models on one GPU via Linux KFD. See the [R9700 guide](00-engine/kernels/gfx1201/README.md) for GPU selection, inference commands and verification.
 
 ### 3. Build Core Pure-ASM CPU, Bare-Metal CPU OS & Trainer Phases (`01`–`03`)
 
@@ -263,7 +278,9 @@ Beyond the flagship bare-metal GPU OS, `llm.asm` spans seven zero-bloat low-leve
 - [`sidx04/llm.asm` (`riscv` branch)](https://github.com/sidx04/llm.asm/tree/riscv) — RISC-V (RV64GC, LP64D) Linux port of Phase 01 in pure riscv64 assembly, built on the AArch64 port above.
 - [`pochi111222/llm.asm-extended`](https://github.com/pochi111222/llm.asm-extended) — UEFI-native bare-metal OS based on `llm.asm`, with 64-bit memory management above 4 GiB and 1-4 core inference.
 
-Want to port `llm.asm` to a new GPU (RTX 4090 `sm89`, RTX 5090 `sm120`, AMD RDNA3, Intel Arc)? Start with [`00-engine/PORTING_GPU.md`](00-engine/PORTING_GPU.md) and [`00-engine/PORTING_SM89.md`](00-engine/PORTING_SM89.md). Building an external port, language binding, or downstream OS? Host it in your own repository and open an issue or PR with a link to list it here.
+Want to port `llm.asm` to a new GPU? Start with the [GPU porting guide](00-engine/PORTING_GPU.md). For examples of working Linux ports, see [NVIDIA Ada (`sm89`)](00-engine/PORTING_SM89.md) and [AMD RDNA 4 on Radeon AI PRO R9700 (`gfx1201`)](00-engine/kernels/gfx1201/README.md#how-the-port-works).
+
+Building an external port, language binding, or downstream OS? Host it in your own repository and open an issue or PR with a link to list it here.
 
 ## Contributing
 

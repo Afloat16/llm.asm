@@ -1,4 +1,4 @@
-/* Four-position Q8_0 prefill for Linux. Reuse the scalar-token kernels:
+/* Four-position Q8_0 prefill. Reuse the scalar-token kernels:
  * a small tile of weight rows stays hot across adjacent prompt positions.
  */
     .include "constants.inc"
@@ -40,8 +40,13 @@ project_tile:
     stp     x25, x26, [sp, #48]
     stp     x27, x28, [sp, #64]
     stp     x29, x30, [sp, #80]
+    .ifdef DARWIN
+    adrp    x19, g_ctx@PAGE
+    add     x19, x19, g_ctx@PAGEOFF
+    .else
     adrp    x19, g_ctx
     add     x19, x19, :lo12:g_ctx
+    .endif
     mov     x20, x0
     mov     x21, x1
     mov     x22, x2
@@ -60,7 +65,9 @@ project_tile:
     cmp     x27, x25
     b.lo    .Lpack
 
-    /* Target about 32 KiB of weights, or the full range for decode. */
+    /* Target about 32 KiB of weights, or the full range for decode.
+     * model_check bounds K at MODEL_MAX_K (16384), so the quotient
+     * is at least two and .Lrows always advances. */
     mov     x28, #32768
     udiv    x28, x28, x24
     add     x8, x19, #CTX_SIZE
@@ -80,7 +87,11 @@ project_tile:
     cmp     x5, x23
     csel    x5, x5, x23, lo
     ldr     w6, [x19, #CTX_FP16_SCALES]
+    .ifdef DARWIN_THREADS
+    bl      darwin_project
+    .else
     bl      matmul_q8_0_range
+    .endif
     add     x21, x21, x26
     add     x27, x27, #CTX_SIZE
     cmp     x27, x25

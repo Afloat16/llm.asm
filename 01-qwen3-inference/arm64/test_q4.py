@@ -5,10 +5,10 @@ import subprocess
 import sys
 import tempfile
 
-from test_parity import check_logits, compare, edit, reject
+from test_parity import check_logits, compare, edit, reject, tokens
 
 
-def check(arm, tmp):
+def check(arm, tmp, smoke):
     # K=192 exercises the four-block loop and its two-block tail together.
     hf = tmp / "q4"
     subprocess.run([sys.executable, "scripts/make_synth_hf.py", "--out", hf,
@@ -18,11 +18,21 @@ def check(arm, tmp):
         model = tmp / (name + ".asmbin")
         subprocess.run([sys.executable, "scripts/export_weights.py", "--model-dir", hf,
                         "--out", model, "--q4-search", "none", *options], check=True)
-        check_logits(arm, model, tmp)
-        compare(arm, model, "1,2,3,7", 5)
+        if not smoke:
+            check_logits(arm, model, tmp)
+            compare(arm, model, "1,2,3,7", 5)
         return model
 
     full = export("all", "--quant", "q4_0", "--embed-quant", "q4_0")
+    if smoke:
+        # Recorded on Linux AArch64 with the same fixture as the x86 parity run.
+        ids = tokens(arm, full, "1,2,3,7", 5)
+        if ids != [25020, 87217, 141376, 84391, 7462]:
+            raise AssertionError(ids)
+        edit(full, 120, 128)
+        reject(arm, full)
+        print("PASS Q4_0 embeddings, projections and invalid mask")
+        return
     edit(full, 120, 0)  # legacy mask
     check_logits(arm, full, tmp)
     with full.open("rb") as f:
@@ -51,4 +61,5 @@ def check(arm, tmp):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        check(sys.argv[1:], Path(tmp))
+        smoke = sys.argv[1:2] == ["--smoke"]
+        check(sys.argv[2:] if smoke else sys.argv[1:], Path(tmp), smoke)

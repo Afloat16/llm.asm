@@ -414,7 +414,12 @@ bm_dense_generate:
     mov edi,r15d
     call tok_write_stdout
     cmp qword [rel sink_stop],0
+    je .tok_cnt
+    cmp qword [rel sink_stop],2         ; stop sequence matched: count token and stop
     jne .abort
+    inc qword [r14+HSTAT_COMP_TOKS]
+    jmp .stop
+.tok_cnt:
     inc qword [r14+HSTAT_COMP_TOKS]
     cmp [r14+HSTAT_COMP_TOKS],rbp
     jae .length
@@ -538,9 +543,12 @@ bm_linux_syscall:
     mov esi,edx
     mov rdx,[rel sink_ctx]
     call [rel sink_cb]
-    test eax,eax
-    jnz .written
+    cmp eax,1
+    je .written
     mov qword [rel sink_stop],1
+    cmp eax,-1
+    jne .written
+    mov qword [rel sink_stop],2
     jmp .written
 .log:
     mov rdi,rsi

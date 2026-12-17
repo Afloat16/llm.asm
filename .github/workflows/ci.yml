@@ -32,9 +32,21 @@ jobs:
           source "$RUNNER_TEMP/arm64/bin/activate"
           python3 -m pip install numpy
           phase=01-qwen3-inference/arm64
+          make -C "$phase" -f Makefile.macos THREADS=1 all build/macos/threads/test_logits
+          python3 "$phase/test_threads.py" "$phase/build/macos/threads/asm-llm"
           make -C "$phase" -f Makefile.macos smoke build/macos/test_logits
           make -C "$phase" -f Makefile.macos DOTPROD=1 smoke build/macos/dotprod/test_logits
+          make -C "$phase" -f Makefile.macos TEXT=1 all build/macos/text/test_logits
+          python3 "$phase/test_text.py" "$phase/build/macos/text/asm-llm"
           otool -L "$phase/build/macos/asm-llm"
+          for dp in 0 1; do
+            out=build/macos
+            if [ "$dp" = 1 ]; then out=$out/dotprod; fi
+            make -C "$phase" -f Makefile.macos DOTPROD=$dp Q4=1
+            python3 "$phase/test_q4.py" --smoke "$phase/$out/q4/asm-llm"
+            make -C "$phase" -f Makefile.macos DOTPROD=$dp PREFILL=1 all "$out/prefill/test_logits"
+            python3 "$phase/test_prefill.py" "$phase/$out" "$phase/$out/prefill"
+          done
 
   arm64-kernels:
     name: ARMv8-A math and Q8_0 (Cortex-A72, QEMU)
@@ -74,6 +86,11 @@ jobs:
         run: |
           make inference
           python3 scripts/test_export.py --work build/export-test --engine build/asm-llm
+      - name: Check text and token input parity
+        run: |
+          phase=01-qwen3-inference/arm64
+          make -C "$phase" TEXT=1 all build/text/test_logits
+          python3 "$phase/test_text.py" qemu-aarch64 -cpu cortex-a72 "$phase/build/text/asm-llm"
       - name: Compare Q4_0 models with the x86-64 reference
         run: |
           make -C 01-qwen3-inference/arm64 Q4=1 test-q4
@@ -164,6 +181,8 @@ jobs:
       - name: Build and binary-audit the S9 M5 qwen35-moe engine EFI and blob
         working-directory: 00-engine/baremetal
         run: make m5hw-audit
+      - name: Build bare-metal SM86 Qwen3.5 engine blob
+        run: make -C 00-engine/baremetal/qwen35 GPU_ISA=sm86
       - name: Boot M5 qwen35-moe simulator in QEMU/OVMF and verify VRAM QMDs + HTTP completion
         working-directory: 00-engine/baremetal
         run: make m5sim-test
@@ -281,14 +300,14 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nasm binutils llvm python3
+          sudo apt-get install -y --no-install-recommends nasm binutils llvm python3 python3-numpy
           llvm-mc --version
       - name: Build the gfx1032 engine and test programs
         run: make -C 00-engine/kernels/gfx1032
-      - name: Check the RDNA2 kernel encodings against llvm-mc
+      - name: Check the RDNA2 kernel encodings and CPU-side tests
         run: |
-          make -C 00-engine/kernels/gfx1032 verify-isa
-          python3 00-engine/kernels/sm86/dense/test_prompt_file.py - 00-engine/kernels/gfx1032/build/asm-llm-rdna2
+          make -C 00-engine/kernels/gfx1032 verify-isa test-cpu
+          python3 00-engine/kernels/sm86/dense/test_prompt_file.py - 00-engine/kernels/gfx1032/build/asm-llm-rdna2 00-engine/kernels/gfx1032/build/asm-llm-qwen4
 
   # Build the RX 7900 XTX (gfx1100) amdkfd engine and its test programs, and check
   # every hand-encoded RDNA3 kernel byte for byte against llvm-mc. No GPU needed:
@@ -309,7 +328,24 @@ jobs:
       - name: Check the RDNA3 kernel encodings against llvm-mc
         run: |
           make -C 00-engine/kernels/gfx1100 verify-isa
-          python3 00-engine/kernels/sm86/dense/test_prompt_file.py - 00-engine/kernels/gfx1100/build/asm-llm-rdna3
+          python3 00-engine/kernels/sm86/dense/test_prompt_file.py - 00-engine/kernels/gfx1100/build/asm-llm-rdna3 00-engine/kernels/gfx1100/build/asm-llm-qwen4
+
+  # CPU-only build and ISA checks. Ubuntu 24.04's default LLVM predates gfx1201.
+  engine-gfx1201:
+    name: 00-engine gfx1201 (Radeon AI PRO R9700) build and llvm-mc ISA check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nasm binutils llvm-20 python3
+      - name: Check the RDNA4 engine, kernel descriptors and encodings
+        run: |
+          export PATH="/usr/lib/llvm-20/bin:$PATH"
+          make -C 00-engine/kernels/gfx1201 verify-static verify-isa
+          python3 00-engine/kernels/sm86/dense/test_prompt_file.py - 00-engine/kernels/gfx1201/build/asm-llm-rdna4
 
   # Fuzz the untrusted on-wire parsers (HTTP headers, chat JSON, DHCP options, and the 02 network
   # stack's frames and DHCP messages) with a
@@ -345,11 +381,63 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nasm binutils file qemu-system-x86
+          sudo apt-get install -y --no-install-recommends nasm binutils file qemu-system-x86 ovmf mtools
       - name: make all
         run: make all
+      - name: Assemble UEFI loader (BOOTX64.EFI)
+        run: |
+          mkdir -p build/uefi
+          nasm -f bin -w+all -I02-baremetal-os/ -Ishared/ 02-baremetal-os/uefi_loader.asm -o build/uefi/BOOTX64.EFI
+          file build/uefi/BOOTX64.EFI
+          test -s build/uefi/BOOTX64.EFI
+      - name: Exercise UEFI cleanup across an OVMF firmware retry
+        run: python3 scripts/test_uefi_retry.py --timeout 45
       - name: make check-all
         run: make check-all
+      - name: Compile isolated UEFI tp_run runtime self-test image
+        run: make os UEFI_TP_SELFTEST=1
+      - name: Boot UEFI tp_run self-test under OVMF (TCG SMP)
+        run: |
+          set -euo pipefail
+          model="$RUNNER_TEMP/tp-run-dummy.asmbin"
+          image="$RUNNER_TEMP/tp-run-uefi.img"
+          log="$RUNNER_TEMP/tp-run-uefi.log"
+          python3 - "$model" <<'PY'
+          import struct, sys
+          data = bytearray(128)
+          data[:4] = b"ASML"
+          struct.pack_into("<9I", data, 4, 1, 64, 128, 1, 4, 2, 16, 256, 128)
+          struct.pack_into("<f", data, 40, 1.0e-6)
+          struct.pack_into("<f", data, 44, 10000.0)
+          struct.pack_into("<Q", data, 104, len(data))
+          with open(sys.argv[1], "wb") as f:
+              f.write(data)
+          PY
+          mkdir -p build/uefi
+          nasm -f bin -w+all -I02-baremetal-os/ -Ishared/ \
+            02-baremetal-os/uefi_loader.asm -o build/uefi/BOOTX64.EFI
+          python3 scripts/mkuefi_img.py --loader build/uefi/BOOTX64.EFI \
+            --kernel build/os-tp-run-selftest/asm-llm-os.elf64 \
+            --model "$model" --out "$image"
+          ovmf_code="/usr/share/OVMF/OVMF_CODE_4M.fd"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS_4M.fd"
+          test -s "$ovmf_code" && test -s "$ovmf_vars"
+          cp "$ovmf_vars" "$RUNNER_TEMP/OVMF_VARS.fd"
+          set +e
+          timeout 90s qemu-system-x86_64 \
+            -machine q35 -accel tcg,thread=multi -cpu max -m 2G -smp 4 \
+            -drive if=pflash,format=raw,unit=0,file="$ovmf_code",readonly=on \
+            -drive if=pflash,format=raw,unit=1,file="$RUNNER_TEMP/OVMF_VARS.fd" \
+            -drive file="$image",format=raw,if=virtio \
+            -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+            -display none -serial stdio -monitor none -no-reboot >"$log" 2>&1
+          rc=$?
+          set -e
+          cat "$log"
+          test "$rc" -eq 33
+          grep -Fq "TP_RUN UEFI self-test: PASS" "$log"
+      - name: Thread-pool callback regression (coverage, worker IDs and generation reuse)
+        run: make test-tp-run
       - name: Compare the BPE tree to the scan on hosted and OS tokenizer objects
         run: make bpe-check
       - name: Build Phase 6 (06-zero-app-os, pure NASM)
@@ -575,6 +663,17 @@ jobs:
             --model "$MODEL" --ram "$RAM" \
             --log "build/ci-logs/hist-$SIZE.log"
 
+      - name: Console regression tests (keyboard and completion, no generation)
+        if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          mkdir -p build/ci-logs/console
+          make console-check CONSOLE_ACCEL=tcg \
+            MODEL="$MODEL" \
+            CONSOLE_LOG_DIR=build/ci-logs/console \
+            2>&1 | tee build/ci-logs/console/console-check.log
+
       - name: Generation test (batch prompt, 8 tokens)
         run: |
           python3 scripts/test_qemu_boot.py gen --accel kvm \
@@ -595,6 +694,14 @@ jobs:
         run: |
           python3 scripts/test_qemu_boot.py net --accel kvm --kernel build/asm-llm-os-net.elf \
             --model "$MODEL" --ram "$RAM" --log "build/ci-logs/net-$SIZE.log"
+
+      - name: Network cards other than virtio (e1000 and RTL8139 on QEMU, DHCP and /net)
+        if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
+        run: |
+          for nic in e1000 rtl8139; do
+            python3 scripts/test_qemu_boot.py net --accel kvm --nic "$nic" --kernel build/asm-llm-os-net.elf \
+              --model "$MODEL" --ram "$RAM" --log "build/ci-logs/net-$nic-$SIZE.log"
+          done
 
       - name: Token log over the network (/tlog send and /tlog load against tools/tokhost.py)
         if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
