@@ -1085,6 +1085,18 @@ bm_model_name:  resb 64
 bm_model_arch:  resb 32
 bm_model_short: resb 24
 
+; The GPU's enabled SMs for the pack's stream-K GEMMs (host_graph.asm). Nothing
+; on bare metal asks GSP-RM for the count yet, so it stays 0 and the host sizes
+; stream-K for 80 SMs (the A10G's). That only sets how the work is split: the
+; GEMMs and their fixup kernel need no CTA to wait on another, so they are
+; correct on any SM count.
+section .data
+global gpu_sm_count
+align 4
+gpu_sm_count:   dd 0
+%define GPU_SM_COUNT_LOCAL
+section .bss
+
 ; Include the EXACT unmodified battle-tested Qwen3.5/3.6 MoE engine modules!
 %include "gguf_qwen35.asm"
 %include "host_device.asm"
