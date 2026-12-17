@@ -358,34 +358,41 @@ def _quantize_q4_0_rows(w: np.ndarray, search: str, imp=None) -> bytes:
         ts = Q4_SEARCH_T_WIDE
     else:
         wts = None
-        ts = (-8.0,) if search == "none" else Q4_SEARCH_T
-    best_d = None
-    best_score = None
-    for t in ts:
-        q = np.clip(np.rint(x * (np.float32(t) / safe_m)), -8, 7)
-        wq = q if wts is None else wts * q
-        sxq = np.sum(x * wq, axis=2)
-        sqq = np.sum(q * wq, axis=2)
-        if search == "none" and wts is None:
-            d = (m[:, :, 0] / np.float32(t)).astype(np.float32)
-            score = np.zeros_like(d)
-        else:
-            d = np.where(sqq > 0, sxq / np.where(sqq > 0, sqq, 1.0), 0.0).astype(np.float32)
-            score = np.where(sqq > 0, sxq * sxq / np.where(sqq > 0, sqq, 1.0), 0.0)
-        if best_d is None:
-            best_d, best_score = d, score
-        else:
-            better = score > best_score
-            best_d = np.where(better, d, best_d)
-            best_score = np.where(better, score, best_score)
+        ts = Q4_SEARCH_T
+    if search == "none" and wts is None:
+        # Direct scaling has no candidate comparison or least-squares fit.
+        best_d = m[:, :, 0] / np.float32(-8)
+    else:
+        best_d = None
+        q = np.empty_like(x, order="C")
+        for t in ts:
+            np.multiply(x, np.float32(t) / safe_m, out=q)
+            np.rint(q, out=q)
+            np.clip(q, -8, 7, out=q)
+            wq = q if wts is None else wts * q
+            sxq = np.sum(x * wq, axis=2)
+            sqq = np.sum(q * wq, axis=2)
+            denom = np.where(sqq > 0, sqq, 1.0)
+            score = np.where(sqq > 0, sxq * sxq / denom, 0.0)
+            if best_d is None:
+                best_d = np.divide(sxq, denom, out=np.zeros_like(sxq), where=sqq > 0)
+                best_score = score
+            else:
+                better = score > best_score
+                np.divide(sxq, denom, out=best_d, where=better)
+                np.copyto(best_score, score, where=better)
+        del q, wq
     with np.errstate(over="ignore"):
         d16 = np.where(m[:, :, 0] == 0.0, 0.0, best_d).astype(np.float16)
     require_finite(d16, "Q4_0 FP16 scales")
     d_eff = d16.astype(np.float32)
     inv = np.where(d_eff != 0.0, np.float32(1.0) / np.where(d_eff == 0.0, 1.0, d_eff), 0.0).astype(np.float32)
-    q = np.clip(np.rint(x * inv[:, :, None]), -8, 7).astype(np.int16)
-    c = (q + 8).astype(np.uint8).reshape(M, K // 64, 2, 32)
-    packed = (c[:, :, 0, :] | (c[:, :, 1, :] << 4)).astype(np.uint8).reshape(M, K // 2)
+    codes = np.multiply(x, inv[:, :, None], order="C")
+    np.rint(codes, out=codes)
+    np.clip(codes, -8, 7, out=codes)
+    codes += 8
+    c = codes.astype(np.uint8).reshape(M, K // 64, 2, 32)
+    packed = (c[:, :, 0, :] | (c[:, :, 1, :] << 4)).reshape(M, K // 2)
     s_bytes = d16.astype("<f2").view(np.uint8).reshape(M, nb * 2)
     return np.concatenate([packed, s_bytes], axis=1).tobytes()
 
