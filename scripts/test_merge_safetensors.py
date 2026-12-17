@@ -102,6 +102,26 @@ class MergeSafetensorsTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 2)
                     self.assertFalse(output.exists())
 
+    def test_shape_must_describe_the_indexed_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shard, output = Path(tmp) / "shard", Path(tmp) / "out"
+            for dtype, shape in (("F32", [2]), ("BF16", [2, 2]), ("I8", [0]), ("F16", [-2]),
+                                 ("U8", [True, 4]), ("F32", {}), (None, [4])):
+                with self.subTest(dtype=dtype, shape=shape):
+                    header = {"x": {"dtype": dtype, "shape": shape, "data_offsets": [0, 4]}}
+                    write_shard(shard, json.dumps(header).encode(), b"data")
+                    output.write_bytes(b"previous")
+                    result = subprocess.run([sys.executable, SCRIPT, output, shard], capture_output=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(b"tensor 'x'", result.stderr)
+                    self.assertEqual(output.read_bytes(), b"previous")
+
+            header = {"scalar": {"dtype": "F32", "shape": [], "data_offsets": [0, 4]},
+                      "empty": {"dtype": "BF16", "shape": [2, 0], "data_offsets": [4, 4]}}
+            write_shard(shard, json.dumps(header).encode(), b"data")
+            subprocess.run([sys.executable, SCRIPT, output, shard], check=True, capture_output=True)
+            self.assertTrue(output.read_bytes().endswith(b"data"))
+
     def test_rejects_invalid_data_offsets(self):
         for offsets in ([-1, 0], [1, 0], [1, 2], [False, 1], [0, 1.0], [0], [0, 1, 2], "01", None):
             with self.subTest(offsets=offsets):

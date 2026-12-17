@@ -867,7 +867,9 @@ transformer_forward:
 .tf_embed_q8:
     .endif
     bl      dequant_row_q8_0
+    .ifdef Q4
 .tf_embed_done:
+    .endif
 
     /* 2. RoPE cos/sin for this position, once for all layers */
     ldr     x0, [x19, #CTX_BUF_COS]
@@ -1380,7 +1382,11 @@ project:
 .Lproject_q8:
     .endif
     mov     x4, xzr
+    .ifdef DARWIN_THREADS
+    b       darwin_project
+    .else
     b       matmul_q8_0_range
+    .endif
 
 /* dequant_row_q8_0(row, out, K, fp16_scales) */
 dequant_row_q8_0:

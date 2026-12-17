@@ -3,6 +3,10 @@ temperature:    dd 0.0
 sample_p:       dd 1.0
 sample_k:       dd 40
 repeat_penalty: dd 1.0
+; Optional veto over what may be sampled (0 = none): eax = token id -> eax = 0 to rule
+; the token out. Asked in order of likelihood, so it sees few tokens when most pass.
+; It must preserve every register but rax.
+sample_gate:    dq 0
 section .rodata
 uniform_scale:  dq 0x3ca0000000000000  ; 2^-53
 exp_floor:      dq -708.0
@@ -14,6 +18,8 @@ sample_mass:    resq 262144
 sample_ids:     resd 262144
 sample_history: resd 65536
 sample_seen:    resd 8192
+alignb 64
+sample_logit_buf: resd 262144           ; host-RAM copy of the logits (see sample_logits)
 section .text
 
 sampling_decimal:
@@ -107,7 +113,30 @@ sample_logits:
     mov rdx,[vocab]
     shl rdx,2
     call gpu_dma_copy
-    mov r12,[stage]
+    ; [stage] is GPU memory seen through the PCIe BAR: every CPU load is a slow,
+    ; uncached bus read (dword loads made sampling ~10x slower than decoding).
+    ; Copy it once to RAM with 64-byte streaming loads, then work on the copy.
+    mov rsi,[stage]
+    lea rdi,[sample_logit_buf]
+    mov rcx,[vocab]
+    add rcx,15
+    shr rcx,4                           ; 64-byte blocks (vocab <= 262144)
+    jz .copy_done
+.copy:
+    movntdqa xmm0,[rsi]
+    movntdqa xmm1,[rsi+16]
+    movntdqa xmm2,[rsi+32]
+    movntdqa xmm3,[rsi+48]
+    movdqa [rdi],xmm0
+    movdqa [rdi+16],xmm1
+    movdqa [rdi+32],xmm2
+    movdqa [rdi+48],xmm3
+    add rsi,64
+    add rdi,64
+    dec rcx
+    jnz .copy
+.copy_done:
+    lea r12,[sample_logit_buf]
     mov r13d,[vocab]
     cmp dword [repeat_penalty],0x3f800000
     je .heap
@@ -174,15 +203,24 @@ sample_logits:
     cmovz r14d,r13d
     cmp r14d,r13d
     cmova r14d,r13d
-    mov eax,[sample_heap]
-    not eax
-    cvtss2sd xmm8,[r12+rax*4]       ; maximum before temperature scaling
     cvtss2sd xmm9,[temperature]
     xorpd xmm10,xmm10
     xor r15d,r15d
 .pop:
     mov eax,[sample_heap]
     not eax
+    cmp qword [sample_gate],0
+    je .take
+    call [sample_gate]
+    test eax,eax
+    mov eax,[sample_heap]
+    not eax
+    jz .drop
+.take:
+    test r15d,r15d
+    jnz .scaled
+    cvtss2sd xmm8,[r12+rax*4]       ; maximum before temperature scaling
+.scaled:
     mov [sample_ids+r15*4],eax
     cvtss2sd xmm0,[r12+rax*4]
     subsd xmm0,xmm8
@@ -194,11 +232,17 @@ sample_logits:
     inc r15d
     cmp r15d,r14d
     jae .nucleus
+.drop:
     dec r8d
+    jz .spent
     mov rdx,[sample_heap+r8*8]
     xor eax,eax
     call sample_sift
     jmp .pop
+.spent:                             ; the gate passed fewer than k tokens
+    test r15d,r15d
+    jnz .nucleus
+    jmp .ret                        ; it passed none: eax = the last one it refused
 .nucleus:
     cvtss2sd xmm0,[sample_p]
     mulsd xmm0,xmm10
@@ -236,6 +280,7 @@ sample_logits:
     jmp .pick
 .found:
     mov eax,[sample_ids+rcx*4]
+.ret:
     pop r15
     pop r14
     pop r13

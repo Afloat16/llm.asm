@@ -3,9 +3,36 @@
 This single-threaded baseline runs greedy decoding on Q8_0 Qwen3
 `.asmbin` v1 and v2 models with tied or separate output weights.
 It takes pre-tokenized input and writes a single `GEN_TOKENS:` line to
-stderr. It stops before either model EOS token. Text tokenization,
-sampling and v3 models are outside this target. The optional Q4 build
+stderr. It stops before either model EOS token. The optional text build
+adds prompt encoding and byte output. Sampling and v3 models are
+outside this target. The optional Q4 build
 also accepts Qwen3 v4 models with Q4_0 weights.
+
+## Optional text prompts on Linux and macOS
+
+Build with `TEXT=1` to append `text/` to the build directory. Use
+`-p TEXT` for one Qwen3 user turn with an empty thinking block. Add
+`--raw` for plain completion. The engine writes decoded token bytes to
+stdout as they arrive, followed by a newline. Use trusted models when
+writing to a terminal. The token CSV interface is unchanged.
+
+```sh
+phase=01-qwen3-inference/arm64
+# macOS
+make -C "$phase" -f Makefile.macos TEXT=1 all build/macos/text/test_logits
+python3 "$phase/test_text.py" "$phase/build/macos/text/asm-llm"
+"$phase/build/macos/text/asm-llm" -m model.asmbin -p 'Привет!' -n 64
+# Linux AArch64
+make -C "$phase" TEXT=1 all build/text/test_logits
+python3 "$phase/test_text.py" "$phase/build/text/asm-llm"
+```
+
+Like the default x86-64 encoder, this uses byte-pair encoding over the
+whole message without regex pre-tokenization. It scans for the lowest
+ranked adjacent pair, breaking ties on the left. This simple algorithm
+can take quadratic time. The input must contain 1–8180 bytes (8192 raw).
+The arena uses a byte-count upper bound capped at the model context.
+After encoding, the actual prompt and generation must fit the context.
 
 ## Optional Q4_0 inference
 
@@ -127,7 +154,7 @@ below, adding `DOTPROD=1` to the ARM64 make command selects QEMU's
 ## Native macOS on Apple Silicon
 
 Use Xcode Command Line Tools on an arm64 Mac. The native target accepts
-the same pre-tokenized Qwen3 Q8_0 models and CLI as Linux. Run these
+the same pre-tokenized Qwen3 Q8_0 models and token CLI as Linux. Run these
 commands from the repository root with Python 3 and NumPy available.
 
 ```sh
@@ -137,12 +164,45 @@ make -C "$phase" -f Makefile.macos DOTPROD=1 smoke
 "$phase/build/macos/asm-llm" -m model.asmbin --tokens 1,2 -n 8 --print-tokens
 ```
 
-The optional DotProd executable is in `build/macos/dotprod/`. Both
+The optional DotProd executable is in `build/macos/dotprod/`.
+Use `Q4=1` for Q4_0 and mixed v4 models or `PREFILL=1` for tiled Q8_0
+prefill. These mutually exclusive options append `q4/` or `prefill/` to
+either output directory. For example, from the repository root run
+
+```sh
+phase=01-qwen3-inference/arm64
+make -C "$phase" -f Makefile.macos Q4=1
+python3 "$phase/test_q4.py" --smoke "$phase/build/macos/q4/asm-llm"
+make -C "$phase" -f Makefile.macos DOTPROD=1 PREFILL=1 smoke
+```
+
+Both baseline and DotProd
 targets use the existing attention, transformer, math and matrix kernels.
 The Mach-O entry point receives argv from dyld. Apple’s linker requires
 libSystem for launch. The assembly calls Darwin directly for file I/O,
 memory mapping and exit. These system call numbers and the arm64 stat
 layout are platform-specific and may change with macOS releases.
+Both smoke commands above passed on an Apple M4 running macOS 26.6.2
+(25G83) with Apple Clang 17.0.0, including all 7 prompts and 56 token IDs.
+
+### Optional parallel projections on macOS
+
+Build with `THREADS=1` and pass `-t N` (1–16, default 1) to split Q8_0
+matrix projections into up to N independent row ranges. Ranges smaller
+than 32 rows per partition fall back to serial evaluation. The system
+chooses how many threads to schedule. Only this build calls
+`dispatch_apply_f` from the existing libSystem dependency. It waits for
+all partitions before the packed input is reused. Linux workers are
+unchanged.
+
+```sh
+phase=01-qwen3-inference/arm64
+make -C "$phase" -f Makefile.macos THREADS=1 all build/macos/threads/test_logits
+python3 "$phase/test_threads.py" "$phase/build/macos/threads/asm-llm"
+"$phase/build/macos/threads/asm-llm" -t 4 -m model.asmbin --tokens 9707 -n 12 --print-tokens
+```
+
+With `DOTPROD=1`, use `build/macos/dotprod/threads/`.
 
 ## Compare with x86-64 on Linux
 
@@ -182,7 +242,29 @@ make -C 01-qwen3-inference/arm64 THREADS=1 DOTPROD=1 test-threads
 With both options the executable is in `build/dotprod/threads/`.
 The caller quantizes the input once and partitions whole output rows.
 Projections with fewer than 32 rows per thread stay serial. Each worker
-uses a private 16 KiB stack and sleeps on a futex between bursts of work.
+uses a private 16 KiB stack with an inaccessible 64 KiB guard below it
+and sleeps on a futex between bursts of work. Startup requires anonymous
+`mmap` and `mprotect` for each worker. A failed allocation or protection
+change aborts the request before that worker starts.
 The single-request process exits as a group, including on startup failure.
 Thread creation requires Linux clone support. Use fewer threads if the
 host is oversubscribed or memory bandwidth limits throughput.
+
+### Linux worker benchmark
+
+Run from the repository root with a local Qwen3-0.6B snapshot. The script
+checks identical generated IDs, warms each configuration once and alternates
+the order of seven timed runs. Each measurement includes process startup,
+model mapping, prompt token 9707, 12 generated tokens and teardown.
+
+```sh
+phase=01-qwen3-inference/arm64
+python3 scripts/export_weights.py --model-dir "$MODEL_DIR" --out model.asmbin
+make -C "$phase" THREADS=1 DOTPROD=1
+python3 "$phase/bench_threads.py" "$phase/build/dotprod/threads/asm-llm" model.asmbin
+```
+
+On an Apple M4 with a four-vCPU Ubuntu 24.04 AArch64 guest, Qwen3-0.6B
+(revision `c1899de289a04d12100db370d81485cdf75e47ca`, Q8_0 v2), one run
+reported median end-to-end rates of 23.32, 35.40 and 31.78 tokens/s for
+1, 2 and 4 threads. Guest scheduling and host load affect these numbers.

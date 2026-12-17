@@ -40,6 +40,9 @@ _start:
     mov     x21, xzr                    /* prompt CSV */
     mov     x22, xzr                    /* generation limit */
     mov     x23, xzr                    /* --print-tokens */
+    .ifdef TEXT
+    mov     x28, xzr                    /* bit 0 = -p, bit 1 = --raw */
+    .endif
     .ifdef THREADS
     mov     x26, xzr
     .endif
@@ -47,10 +50,16 @@ _start:
     ldr     x0, [x19]
     cbz     x0, .Lparsed
     match   print_opt, .Lprint
+    .ifdef TEXT
+    match   raw_opt, .Lraw
+    .endif
     ldr     x1, [x19, #8]
     cbz     x1, .Lusage
     match   model_opt, .Lmodel
     match   token_opt, .Ltokens
+    .ifdef TEXT
+    match   prompt_opt, .Lprompt
+    .endif
     match   count_opt, .Lcount
     .ifdef THREADS
     match   threads_opt, .Lthreads
@@ -77,6 +86,15 @@ _start:
     cbnz    x20, .Lusage
     ldr     x20, [x19, #8]
     b       .Lnext
+    .ifdef TEXT
+.Lraw:
+    tbnz    x28, #1, .Lusage
+    orr     x28, x28, #2
+    add     x19, x19, #8
+    b       .Largs
+.Lprompt:
+    orr     x28, x28, #1
+    .endif
 .Ltokens:
     cbnz    x21, .Lusage
     ldr     x21, [x19, #8]
@@ -98,6 +116,39 @@ _start:
     cbz     x20, .Lusage
     cbz     x21, .Lusage
     cbz     x22, .Lusage
+    .ifdef TEXT
+    tbz     x28, #0, .Lcsv_mode
+    cbnz    x23, .Lusage
+    address x19, prompt
+    mov     x0, x20
+    /* Cap the arena before looking up the model's BPE tables. A byte
+     * needs at most one token plus the fixed 12-token chat wrapper. */
+    mov     x1, #0
+.Ltext_length:
+    cmp     x1, #MAX_PROMPT_TOKENS
+    b.hi    .Lbounds
+    ldrb    w8, [x21, x1]
+    add     x1, x1, #1
+    cbnz    w8, .Ltext_length
+    add     x1, x1, #11
+    add     x1, x1, x22
+    sub     x1, x1, #1
+    bl      model_init
+    cbnz    x0, .Lload_error
+    address x20, g_ctx
+    mov     x0, x20
+    mov     x1, x21
+    mov     x2, x19
+    lsr     x3, x28, #1
+    bl      text_prompt
+    cbz     x0, .Lbounds
+    mov     x23, x0
+    add     x21, x23, x22
+    sub     x21, x21, #1
+    b       .Lcheck_context
+.Lcsv_mode:
+    cbnz    x28, .Lusage
+    .endif
     cbz     x23, .Lusage
     .else
     /* Phase 2 supplies a bounded boot request in place of Linux argv. */
@@ -130,6 +181,9 @@ decode:
     bl      model_init
     cbnz    x0, .Lload_error
     address x20, g_ctx
+    .ifdef TEXT
+.Lcheck_context:
+    .endif
     ldr     x8, [x20, #CTX_MAX_SEQ]
     cmp     x21, x8
     b.hi    .Lbounds
@@ -171,10 +225,16 @@ decode:
     bl      transformer_forward
     cmp     x25, x23
     b.lo    .Lprefill
+    .ifdef TEXT
+    cbnz    x28, .Lgenerated
+    .endif
     mov     x0, #2
     address x1, prefix
     bl      write_cstr
     cbnz    x0, .Lio
+    .ifdef TEXT
+.Lgenerated:
+    .endif
     mov     x26, xzr
 .Lpredict:
     ldr     x0, [x20, #CTX_BUF_LOGITS]
@@ -191,6 +251,14 @@ decode:
     ldr     x8, [x20, #CTX_EOS_2]
     cmp     x27, x8
     b.eq    .Ldone
+    .ifdef TEXT
+    cbz     x28, .Lids
+    mov     x0, x20
+    mov     x1, x27
+    bl      text_write
+    b       .Lwritten
+.Lids:
+    .endif
     cbz     x26, .Lemit
     mov     x0, #2
     address x1, comma
@@ -200,6 +268,9 @@ decode:
     mov     x0, #2
     mov     x1, x27
     bl      write_u64
+    .ifdef TEXT
+.Lwritten:
+    .endif
     cbnz    x0, .Lio
     add     x26, x26, #1
     cmp     x26, x22
@@ -218,6 +289,11 @@ decode:
     b       .Lpredict
 .Ldone:
     mov     x0, #2
+    .ifdef TEXT
+    cbz     x28, .Lnewline
+    mov     x0, #1
+.Lnewline:
+    .endif
     address x1, newline
     bl      write_cstr
     cbnz    x0, .Lio
@@ -283,6 +359,10 @@ model_opt:  .asciz "-m"
 token_opt:  .asciz "--tokens"
 count_opt:  .asciz "-n"
 print_opt:  .asciz "--print-tokens"
+    .ifdef TEXT
+prompt_opt: .asciz "-p"
+raw_opt:    .asciz "--raw"
+    .endif
     .endif
 prefix:     .asciz "GEN_TOKENS:"
 comma:      .asciz ","
@@ -293,9 +373,15 @@ usage:      .asciz "error: invalid token CSV or generation count\n"
     .ifdef THREADS
 threads_opt: .asciz "-t"
 worker_error: .asciz "error: cannot create worker thread\n"
+    .endif
+    .ifdef TEXT
+usage:      .asciz "usage: asm-llm -m MODEL (-p TEXT [--raw] | --tokens ID[,ID...] --print-tokens) -n COUNT\n"
+    .else
+    .ifdef THREADS
 usage:      .asciz "usage: asm-llm [-t 1..16] -m MODEL --tokens ID[,ID...] -n COUNT --print-tokens\n"
     .else
 usage:      .asciz "usage: asm-llm -m MODEL --tokens ID[,ID...] -n COUNT --print-tokens\n"
+    .endif
     .endif
     .endif
 bounds:     .asciz "error: token or context outside model bounds\n"

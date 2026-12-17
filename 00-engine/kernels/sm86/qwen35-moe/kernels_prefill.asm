@@ -1822,6 +1822,9 @@ KERNEL k_moe_scatter_add
 ;    c0[0x178] u64 dt_va           ([Hv] f32)
 ;    c0[0x180] u32 total_elems     (T * Hv)
 ;    c0[0x184] u32 hv_mask         (Hv - 1, Hv is power of 2)
+;    c0[0x188] u64 ab_va           (0: alpha, beta read from sa, sb; else read
+;                                   from [T, 2 Hv] alpha | beta rows, one GEMM's
+;                                   output, and written to sa, sb as always)
 ; ============================================================================
 KERNEL k_delta_gates_precompute
     S_S2R               R0, SR_TID_X,   CTRL_WR(0, 1)
@@ -1845,10 +1848,29 @@ KERNEL k_delta_gates_precompute
     S_IMAD_WIDE_U32_I   R4,  R2, 4, R4,  CTRL_ALU(1)        ; &sa[idx]
     S_IMAD_WIDE_U32_I   R6,  R2, 4, R6,  CTRL_ALU(1)        ; &sb[idx]
     S_IMAD_WIDE_U32_I   R8,  R3, 4, R8,  CTRL_ALU(1)        ; &acoef[h]
+%ifndef SASS_SM120
+    S_IMAD_WIDE_U32_I   R10, R3, 4, R10, CTRL_ALU(1)        ; &dt_bias[h]
+    S_MOV_C0            R24, 0x188, CTRL_ALU(1)             ; ab_va
+    S_MOV_C0            R25, 0x18c, CTRL_ALU(1)
+    S_LOP3_I            R27, R13, 0xffffffff, LOP3_XOR, CTRL_ALU(1)  ; ~hv_mask
+    S_IADD3_I           R26, R13, 1, RZ, CTRL_ALU(5)        ; Hv
+    S_LOP3_R            R27, R2, R27, LOP3_AND, CTRL_ALU(1) ; t Hv
+    S_LOP3_R            R23, R24, R25, LOP3_OR, CTRL_ALU(5)
+    S_IADD3_R           R27, R27, R2, RZ, CTRL_ALU(1)       ; t 2Hv + h
+    S_ISETP_U32_I       CMP_NE, P1, R23, 0, CTRL_ALU(5)     ; P1: interleaved source
+    S_IMAD_WIDE_U32_I   R24, R27, 4, R24, CTRL_ALU(6)       ; &ab[t][h]
+    S_IMAD_WIDE_U32_I   R28, R26, 4, R24, CTRL_ALU(6)       ; &ab[t][Hv + h]
+
+    S_LDG_E             R16, R4,  0, CTRL_WR(0, 1), PRED_NP1 ; alpha
+    S_LDG_E             R16, R24, 0, CTRL_WR(0, 1), PRED_P1
+    S_LDG_E             R17, R6,  0, CTRL_WR(0, 1), PRED_NP1 ; beta
+    S_LDG_E             R17, R28, 0, CTRL_WR(0, 1), PRED_P1
+%else
     S_IMAD_WIDE_U32_I   R10, R3, 4, R10, CTRL_ALU(6)        ; &dt_bias[h]
 
     S_LDG_E             R16, R4,  0, CTRL_WR(0, 1)          ; alpha
     S_LDG_E             R17, R6,  0, CTRL_WR(0, 1)          ; beta
+%endif
     S_LDG_E             R18, R8,  0, CTRL_WR(0, 1)          ; A
     S_LDG_E             R19, R10, 0, CTRL_WR(0, 4)          ; dt_bias
 
@@ -2259,7 +2281,7 @@ KERNEL k_moe_bucket_p3_scatter
     S_BRA               .b3_next, PRED_NP2, CTRL_ALU(5)       ; WARP-UNIFORM skip (~88%!)
 
     S_LOP3_R            R27, R26, R24, LOP3_AND, CTRL_ALU(6)  ; mask & lane_mask_lt
-    S_POPC              R28, R26, CTRL_WR(2, 1)               ; tot  = popc(mask)
+    S_POPC              R28, R26, CTRL_WR(2, 2)               ; tot  = popc(mask)
     S_POPC              R29, R27, CTRL_WR_WAIT(2, 4, 4)               ; rank = popc(mask & lt)
     S_IMAD_WIDE_U32_R   R30, R13, R12, RZ, CTRL_ALU(6)        ; R31 = s // topk (topk>=2)
     S_SEL_R             R31, R13, R31, P6, CTRL_ALU(1)        ; tok = (topk==1) ? s : R31
@@ -2328,9 +2350,9 @@ KERNEL k_moe_bucket_p3_scatter
     S_FMUL_I            R17, R17, F32_NEG_LOG2E, CTRL_ALU(1)
     S_FMUL_I            R18, R18, F32_NEG_LOG2E, CTRL_ALU(1)
     S_FMUL_I            R19, R19, F32_NEG_LOG2E, CTRL_ALU(6)
-    S_MUFU              MUFU_EX2, R16, R16, CTRL_WR(3, 1)
-    S_MUFU              MUFU_EX2, R17, R17, CTRL_WR_WAIT(3, 8, 1)
-    S_MUFU              MUFU_EX2, R18, R18, CTRL_WR_WAIT(3, 8, 1)
+    S_MUFU              MUFU_EX2, R16, R16, CTRL_WR(3, 2)
+    S_MUFU              MUFU_EX2, R17, R17, CTRL_WR_WAIT(3, 8, 2)
+    S_MUFU              MUFU_EX2, R18, R18, CTRL_WR_WAIT(3, 8, 2)
     S_MUFU              MUFU_EX2, R19, R19, CTRL_WR_WAIT(3, 8, 4)
 
     ; Overlap Wave 2 mul -log2e + EX2 while Wave 1 EX2 finishes!
@@ -2338,27 +2360,27 @@ KERNEL k_moe_bucket_p3_scatter
     S_FMUL_I            R29, R29, F32_NEG_LOG2E, CTRL_ALU(1)
     S_FMUL_I            R30, R30, F32_NEG_LOG2E, CTRL_ALU(1)
     S_FMUL_I            R31, R31, F32_NEG_LOG2E, CTRL_ALU(6)
-    S_MUFU              MUFU_EX2, R28, R28, CTRL_WR(4, 1)
-    S_MUFU              MUFU_EX2, R29, R29, CTRL_WR_WAIT(4, 16, 1)
-    S_MUFU              MUFU_EX2, R30, R30, CTRL_WR_WAIT(4, 16, 1)
+    S_MUFU              MUFU_EX2, R28, R28, CTRL_WR(4, 2)
+    S_MUFU              MUFU_EX2, R29, R29, CTRL_WR_WAIT(4, 16, 2)
+    S_MUFU              MUFU_EX2, R30, R30, CTRL_WR_WAIT(4, 16, 2)
     S_MUFU              MUFU_EX2, R31, R31, CTRL_WR_WAIT(4, 16, 4)
 
     S_FADD_I            R16, R16, F32_ONE, CTRL_WAIT(8, 1)
     S_FADD_I            R17, R17, F32_ONE, CTRL_ALU(1)
     S_FADD_I            R18, R18, F32_ONE, CTRL_ALU(1)
     S_FADD_I            R19, R19, F32_ONE, CTRL_ALU(6)
-    S_MUFU              MUFU_RCP, R16, R16, CTRL_WR(3, 1)
-    S_MUFU              MUFU_RCP, R17, R17, CTRL_WR_WAIT(3, 8, 1)
-    S_MUFU              MUFU_RCP, R18, R18, CTRL_WR_WAIT(3, 8, 1)
+    S_MUFU              MUFU_RCP, R16, R16, CTRL_WR(3, 2)
+    S_MUFU              MUFU_RCP, R17, R17, CTRL_WR_WAIT(3, 8, 2)
+    S_MUFU              MUFU_RCP, R18, R18, CTRL_WR_WAIT(3, 8, 2)
     S_MUFU              MUFU_RCP, R19, R19, CTRL_WR_WAIT(3, 8, 4)
 
     S_FADD_I            R28, R28, F32_ONE, CTRL_WAIT(16, 1)
     S_FADD_I            R29, R29, F32_ONE, CTRL_ALU(1)
     S_FADD_I            R30, R30, F32_ONE, CTRL_ALU(1)
     S_FADD_I            R31, R31, F32_ONE, CTRL_ALU(6)
-    S_MUFU              MUFU_RCP, R28, R28, CTRL_WR(4, 1)
-    S_MUFU              MUFU_RCP, R29, R29, CTRL_WR_WAIT(4, 16, 1)
-    S_MUFU              MUFU_RCP, R30, R30, CTRL_WR_WAIT(4, 16, 1)
+    S_MUFU              MUFU_RCP, R28, R28, CTRL_WR(4, 2)
+    S_MUFU              MUFU_RCP, R29, R29, CTRL_WR_WAIT(4, 16, 2)
+    S_MUFU              MUFU_RCP, R30, R30, CTRL_WR_WAIT(4, 16, 2)
     S_MUFU              MUFU_RCP, R31, R31, CTRL_WR_WAIT(4, 16, 4)
 
     ; Wait bar 0 (inv_l) + bar 3 (sig[0..3]) = mask 9
@@ -2583,13 +2605,13 @@ KERNEL %1
     S_MOV_R             R98, R114, CTRL_ALU(1)
     S_MOV_R             R99, R115, CTRL_ALU(1)
 
-    S_MUFU              MUFU_EX2, R108, R108, CTRL_WR(3, 1)   ; alpha0..3 (bar 3)
-    S_MUFU              MUFU_EX2, R109, R109, CTRL_WR_WAIT(3, 8, 1)
-    S_MUFU              MUFU_EX2, R110, R110, CTRL_WR_WAIT(3, 8, 1)
+    S_MUFU              MUFU_EX2, R108, R108, CTRL_WR(3, 2)   ; alpha0..3 (bar 3)
+    S_MUFU              MUFU_EX2, R109, R109, CTRL_WR_WAIT(3, 8, 2)
+    S_MUFU              MUFU_EX2, R110, R110, CTRL_WR_WAIT(3, 8, 2)
     S_MUFU              MUFU_EX2, R111, R111, CTRL_WR_WAIT(3, 8, 1)
-    S_MUFU              MUFU_EX2, R104, R104, CTRL_WR(4, 1)   ; p0..3 (bar 4)
-    S_MUFU              MUFU_EX2, R105, R105, CTRL_WR_WAIT(4, 16, 1)
-    S_MUFU              MUFU_EX2, R106, R106, CTRL_WR_WAIT(4, 16, 1)
+    S_MUFU              MUFU_EX2, R104, R104, CTRL_WR(4, 2)   ; p0..3 (bar 4)
+    S_MUFU              MUFU_EX2, R105, R105, CTRL_WR_WAIT(4, 16, 2)
+    S_MUFU              MUFU_EX2, R106, R106, CTRL_WR_WAIT(4, 16, 2)
     S_MUFU              MUFU_EX2, R107, R107, CTRL_WR_WAIT(4, 16, 4)
 
     ; Wait bar 2 (V[t]) + bar 3 (alpha) + bar 4 (p) = mask 28!
