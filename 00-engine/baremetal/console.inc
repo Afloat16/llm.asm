@@ -135,6 +135,7 @@ emit:
 ; Scroll framebuffer region [scroll_top .. height) up by edx pixels, fill bottom with [background]
 ; When [tui_active] != 0, clips strictly to left chat viewport [vp_x0-4 .. vp_x1+8] x [scroll_top .. vp_y1]!
 scroll_up_px:
+    call mouse_hide                     ; or the scroll copies the arrow along; mouse_tick redraws it
     push rbx
 %ifdef QWEN35_ENGINE
     cmp byte [tui_active],0
@@ -794,6 +795,9 @@ read_key_dual:
     call xhci_kbd_poll
     test al,al
     jnz .done
+    call mouse_tick                     ; moves the cursor; KEY_MOUSE on a button or wheel event
+    test al,al
+    jnz .done
     jmp .idle
 .ct_on:
     mov byte [ps2_ctrl],1
@@ -1231,6 +1235,7 @@ shell:
     call xhci_kbd_poll
     test al,al
     jnz .ready
+    call mouse_tick                     ; cursor only: the shell has no use for clicks
     push r12
     call net_now_ms
     mov r12,rax

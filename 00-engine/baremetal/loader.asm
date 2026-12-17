@@ -586,6 +586,7 @@ check_model:
 %include "discovery.inc"
 %include "runtime.inc"
 %include "console.inc"
+%include "mouse.inc"
 %include "drivers/usb_xhci/xhci_kbd.inc"
 %define GUEST 1
 %include "hal/gpu_ops.inc"
