@@ -291,6 +291,170 @@ class HttpSecurity(unittest.TestCase):
         field = b"Content-Length: " + str(len(body)).encode()
         _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=body), 400, "q-echo")
         self.assertIn("parameter", json.loads(reply)["error"]["message"])
+        # json_object + active tools must return 400; json_object + tool_choice=none is allowed
+        body = json.dumps({"messages": [user], "response_format": {"type": "json_object"}, "tools": self.TOOLS}).encode()
+        field = b"Content-Length: " + str(len(body)).encode()
+        _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=body), 400, "j-flag")
+        self.assertIn("parameter", json.loads(reply)["error"]["message"])
+        body = json.dumps({"messages": [user], "response_format": {"type": "json_object"}, "tools": self.TOOLS, "tool_choice": "none"}).encode()
+        field = b"Content-Length: " + str(len(body)).encode()
+        _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=body), 200, "j-flag")
+        self.assertEqual(json.loads(reply)["choices"][0]["message"]["content"], "json=1")
+
+    TOOLS = [{"type": "function", "function": {
+                 "name": "get_weather", "description": "Weather for a \"city\"",
+                 "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}},
+             {"type": "function", "function": {"name": "now", "parameters": {}}}]
+
+    def post(self, payload, status, mode):
+        body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        field = b"Content-Length: " + str(len(body)).encode()
+        return self.exchange(request(CHAT, HOST, AUTH, CT, field, body=body), status, mode)[1]
+
+    def rendered(self, payload):
+        """-> ([(role, text), ...], tools flag) as the engine is handed them."""
+        text = json.loads(self.post(payload, 200, "x-msgs"))["choices"][0]["message"]["content"]
+        *msgs, tail = text.split("\x1e")
+        return [(int(m[0]), m[2:]) for m in msgs], tail
+
+    def test_tools_go_into_the_system_turn(self):
+        user = {"role": "user", "content": "weather?"}
+        msgs, flag = self.rendered({"messages": [user], "tools": self.TOOLS})
+        self.assertEqual(flag, "tools=1")
+        self.assertEqual([m[0] for m in msgs], [0, 1])
+        system = msgs[0][1]
+        self.assertTrue(system.startswith("# Tools\n\nYou may call one or more functions"))
+        block = system[system.index("<tools>\n") + 8:system.rindex("</tools>")]
+        self.assertEqual([json.loads(line) for line in block.splitlines()], self.TOOLS)
+        self.assertTrue(system.endswith('{"name": <function-name>, "arguments": <args-json-object>}\n</tool_call>'))
+        self.assertEqual(msgs[1][1], "weather?")
+        # the caller's system message stays in front; it need not be listed first in the JSON
+        own = {"role": "system", "content": "Be brief."}
+        msgs, _ = self.rendered({"tools": self.TOOLS, "messages": [own, user]})
+        self.assertEqual(len(msgs), 2)
+        self.assertTrue(msgs[0][1].startswith("Be brief.\n\n# Tools\n\n"))
+        self.assertIn('"name": "now"', msgs[0][1])
+        # no tools in effect
+        for extra in ({}, {"tools": []}, {"tools": None}, {"tools": self.TOOLS, "tool_choice": "none"},
+                      {"tool_choice": "none", "tools": self.TOOLS}, {"tool_choice": "auto"}):
+            msgs, flag = self.rendered({"messages": [own, user], **extra})
+            self.assertEqual((msgs, flag), ([(0, "Be brief."), (1, "weather?")], "tools=0"), extra)
+        for ok in ("auto", None):
+            self.assertEqual(self.rendered({"messages": [user], "tools": self.TOOLS, "tool_choice": ok})[1], "tools=1")
+        for bad in ("required", {"type": "function", "function": {"name": "now"}}, 123):
+            reply = self.post({"messages": [user], "tools": self.TOOLS, "tool_choice": bad}, 400, "x-msgs")
+            self.assertIn("parameter", json.loads(reply)["error"]["message"])
+        for bad_tools in (123, {"name": "now"}, True):
+            reply = self.post({"messages": [user], "tools": bad_tools}, 400, "x-msgs")
+            self.assertIn("parameter", json.loads(reply)["error"]["message"])
+        # Empty tools array must not copy a large system message or reject a fitting request
+        big_sys = {"role": "system", "content": "s" * 9000}
+        msgs, flag = self.rendered({"messages": [big_sys, user], "tools": []})
+        self.assertEqual((len(msgs[0][1]), flag), (9000, "tools=0"))
+
+    def test_tool_history_is_rendered_for_the_model(self):
+        call = {"id": "call_1", "type": "function",
+                "function": {"arguments": '{"city": "Oslo \\"N\\""}', "name": "get_weather"}}
+        second = {"id": "call_2", "type": "function", "function": {"name": "now", "arguments": {}}}
+        want = '<tool_call>\n{"name": "get_weather", "arguments": {"city": "Oslo \\"N\\""}}\n</tool_call>'
+        want2 = '<tool_call>\n{"name": "now", "arguments": {}}\n</tool_call>'
+        result = {"content": "4 C, rain", "tool_call_id": "call_1", "role": "tool"}
+        msgs, _ = self.rendered({"messages": [
+            {"role": "user", "content": "weather?"},
+            {"content": None, "refusal": None, "role": "assistant", "tool_calls": [call]},
+            result,
+            {"role": "assistant", "content": "Checking the time.", "tool_calls": [second, call]},
+            {"role": "tool", "tool_call_id": "call_2", "content": [{"type": "text", "text": "noon"}]},
+            {"role": "assistant", "tool_calls": [{"id": "x", "type": "function", "function": {"name": "now"}}]},
+            {"role": "assistant", "content": "plain", "tool_calls": None},
+            {"role": "user", "content": "thanks"}]})
+        self.assertEqual(msgs, [
+            (1, "weather?"),
+            (2, want),
+            (1, "<tool_response>\n4 C, rain\n</tool_response>"),
+            (2, "Checking the time.\n" + want2 + "\n" + want),
+            (1, "<tool_response>\nnoon\n</tool_response>"),
+            (2, want2),
+            (2, "plain"),
+            (1, "thanks")])
+
+    def test_tool_text_that_does_not_fit_is_refused(self):
+        user = {"role": "user", "content": "x" * 9000}
+        big = [{"type": "function", "function": {"name": "f", "description": "d" * 9000}}]
+        for payload in ({"messages": [user], "tools": big},
+                        {"messages": [user, {"role": "assistant", "tool_calls": [
+                            {"function": {"name": "f", "arguments": "a" * 9000}}]}]},
+                        {"messages": [{"role": "user", "content": "x" * 16368}]},
+                        {"messages": [{"role": "user", "content": [{"type": "text", "text": "x" * 16368}]}]}):
+            reply = self.post(payload, 400, "x-msgs")
+            self.assertIn("do not fit", json.loads(reply)["error"]["message"])
+
+    def call(self, model_text, stream=False, tools=True):
+        payload = {"messages": [{"role": "user", "content": model_text}], "stream": stream}
+        if tools:
+            payload["tools"] = self.TOOLS
+        return self.post(payload, 200, "c-call")
+
+    def test_tool_call_is_returned_to_the_caller(self):
+        args = {"city": "Oslo \"N\"", "days": [1, 2], "opts": {"unit": "C"}, "note": "a\nb"}
+        made = json.dumps({"name": "get_weather", "arguments": args}, indent=1)
+        data = json.loads(self.call(made))
+        choice = data["choices"][0]
+        self.assertEqual(choice["finish_reason"], "tool_calls")
+        self.assertEqual(choice["message"]["content"], "Checking. ")
+        (tc,) = choice["message"]["tool_calls"]
+        self.assertEqual((tc["type"], tc["function"]["name"]), ("function", "get_weather"))
+        self.assertTrue(tc["id"].startswith("call_"))
+        self.assertEqual(json.loads(tc["function"]["arguments"]), args)
+        self.assertIn("usage", data)
+
+        chunks = [json.loads(part[6:]) for part in self.call(made, stream=True).decode().split("\n\n")
+                  if part.startswith("data: {")]
+        deltas = [c["choices"][0] for c in chunks]
+        self.assertEqual("".join(d["delta"].get("content", "") for d in deltas), "Checking. ")
+        (tc,) = [t for d in deltas for t in d["delta"].get("tool_calls", [])]
+        self.assertEqual((tc["index"], tc["type"], tc["function"]["name"]), (0, "function", "get_weather"))
+        self.assertEqual(json.loads(tc["function"]["arguments"]), args)
+        self.assertEqual(deltas[-1], {"index": 0, "delta": {}, "finish_reason": "tool_calls"})
+
+        # arguments left out, and a call cut short after the name
+        for made, want in (('{"name": "now"}', {}), ('{"name":"now","arguments":{}', {}),
+                           (' {"arguments": {"a": 1}, "name": "now"} ', {"a": 1})):
+            tc = json.loads(self.call(made))["choices"][0]["message"]["tool_calls"][0]
+            self.assertEqual((tc["function"]["name"], json.loads(tc["function"]["arguments"])), ("now", want), made)
+
+    def test_unreadable_tool_call_comes_back_as_text(self):
+        for made in ("get_weather(Oslo)", '{"arguments": {"city": "Oslo"}}', '{"name": 5}',
+                     '{"name":"now","arguments":{"a":', "x" * 300):
+            for stream in (False, True):
+                reply = self.call(made, stream)
+                if stream:
+                    chunks = [json.loads(p[6:])["choices"][0] for p in reply.decode().split("\n\n")
+                              if p.startswith("data: {")]
+                    text = "".join(c["delta"].get("content", "") for c in chunks)
+                    finish = chunks[-1]["finish_reason"]
+                    self.assertNotIn(b"tool_calls", reply)
+                else:
+                    choice = json.loads(reply)["choices"][0]
+                    text, finish = choice["message"]["content"], choice["finish_reason"]
+                    self.assertNotIn("tool_calls", choice["message"])
+                self.assertEqual((text, finish), ("Checking. " + made, "stop"), (made, stream))
+
+    def test_no_tool_call_without_tools(self):
+        choice = json.loads(self.call('{"name": "now"}', tools=False))["choices"][0]
+        self.assertEqual((choice["message"]["content"], choice["finish_reason"]), ("Checking. ", "stop"))
+
+    def test_escaped_response_budget(self):
+        # 32,600 tabs + "END" (65,203 escaped bytes) fits complete with finish_reason "stop"
+        data = json.loads(self.post({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 100}, 200, "z-tabs"))
+        choice = data["choices"][0]
+        self.assertEqual(choice["finish_reason"], "stop")
+        self.assertEqual(choice["message"]["content"], "\t" * 32600 + "END")
+        # 32,760 tabs (65,520 escaped bytes) exceeds 64 KiB response buffer -> valid JSON + "length"
+        data = json.loads(self.post({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 2000}, 200, "z-tabs"))
+        choice = data["choices"][0]
+        self.assertEqual(choice["finish_reason"], "length")
+        self.assertTrue(len(choice["message"]["content"]) > 32000)
 
     def test_nonstream_buffer_exhaustion_sets_length_and_stops(self):
         field = b"Content-Length: " + str(len(MESSAGES)).encode()

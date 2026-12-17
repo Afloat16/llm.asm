@@ -380,6 +380,7 @@ ag_coding_shown:    resb 1
 ag_step_http:       resb 1
 agent_http_tools:   resb 1
 agent_http_sampled: resb 1                ; this API request changed the sampler; restore after
+ag_tc_passthru:     resb 1                ; this API request's tool calls go back to the caller
 wm_str_buf:         resb 128
 agent_fam_ptr:      resq 1
 agent_temp_milli:   resd 1                ; sampling temperature x1000 (/temp)

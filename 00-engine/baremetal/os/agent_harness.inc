@@ -1953,6 +1953,15 @@ agent_run_steps:
     mov edi,CTAG_TEXT
     call wm_chat_set_tag
 .ht_no_cod:
+    cmp byte [ag_tc_passthru],0
+    je .ht_local
+    lea rax,[agent_tc_buf]              ; the API caller runs this one
+    mov [http_tc_ptr],rax
+    mov eax,[agent_tc_len]
+    mov [http_tc_len],rax
+    mov qword [ag_finish_reason],4
+    jmp .fin_all
+.ht_local:
 
     ; Check tool step cap (max 10): NEVER exit silently with a dangling <tool_call>!
     ; Inject a clean <tool_response>, disable tool interception, and run ONE final
@@ -2033,6 +2042,35 @@ agent_run_steps:
     je .len_lim_plain
     mov byte [ag_tc_state],0
     mov dword [ag_tag_len],0
+    cmp byte [ag_tc_passthru],0
+    je .ll_local_retry
+    ; Caller tools hit max_tokens mid-<tool_call>: emit the captured partial block as
+    ; text and finish with "length" instead of entering the appliance retry loop.
+    mov rdi,[ag_tc_open_ptr]
+    mov esi,[ag_tc_open_len]
+    mov rdx,[ag_out_ctx]
+    call [ag_out_cb]
+    cmp eax,1
+    jne .ll_tc_done
+    lea r12,[agent_tc_buf]
+    mov r13d,[agent_tc_len]
+.ll_tc_lp:
+    test r13d,r13d
+    jz .ll_tc_done
+    mov esi,128
+    cmp r13d,esi
+    cmovb esi,r13d
+    mov rdi,r12
+    add r12,rsi
+    sub r13d,esi
+    mov rdx,[ag_out_ctx]
+    call [ag_out_cb]
+    cmp eax,1
+    je .ll_tc_lp
+.ll_tc_done:
+    mov dword [agent_tc_len],0
+    jmp .len_lim_plain
+.ll_local_retry:
     lea rdi,[ag_tool_name]
     lea r14,[rdi+60]
     lea rsi,[k_os_tc_parse]
@@ -2454,6 +2492,10 @@ agent_http_generate:
     mov rdx,[rax+HREQ_STREAM_CB]
     mov rcx,[rax+HREQ_CB_CTX]
     mov r8d,[rsp+16]
+    ; Tools the caller defined: watch for the call like for an OS tool, but hand it back
+    movzx eax,byte [http_req_tools]
+    mov [ag_tc_passthru],al
+    or r8d,eax
     mov r9d,1                           ; is_http = 1
     call agent_run_steps
     cmp byte [http_req_json],0
@@ -2462,6 +2504,7 @@ agent_http_generate:
     call llm_hal_set_json
 .json_off:
     call http_restore_sampling
+    mov byte [ag_tc_passthru],0
 
     ; Populate HTTP out_stats
     mov rbx,[rsp+8]

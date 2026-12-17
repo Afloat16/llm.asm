@@ -36,14 +36,25 @@ _start:
     je .with_words
     cmp byte [rsi],'r'
     je .with_role
+    lea rdi,[fixture_generate_uni]
     cmp byte [rsi],'u'
-    je .with_uni
+    je .with_fn
+    lea rdi,[fixture_generate_stop_ov]
     cmp byte [rsi],'o'
-    je .with_stop_ov
+    je .with_fn
     cmp byte [rsi],'q'
     je .with_echo
     cmp byte [rsi],'j'
     je .with_json_echo
+    lea rdi,[fixture_generate_msgs]
+    cmp byte [rsi],'x'
+    je .with_fn
+    lea rdi,[fixture_generate_call]
+    cmp byte [rsi],'c'
+    je .with_fn
+    lea rdi,[fixture_generate_tabs]
+    cmp byte [rsi],'z'
+    je .with_fn
     jmp .slot
 .with_fb:
     ; argv[1] = "s0" (RGBX), "s1" (BGRX), or "s2" (BitMask RGB565-in-32bit),
@@ -73,20 +84,13 @@ _start:
     lea rax,[fixture_fb_bgrx]
     mov [fb],rax
     jmp .with_token
-.with_uni:
+.with_fn:                               ; rdi = the engine stub
+    push rdi
     lea rsi,[fixture_token]
     lea rdi,[http_token]
     mov ecx,32
     rep movsb
-    lea rdi,[fixture_generate_uni]
-    call http_register_engine
-    jmp .slot_conn
-.with_stop_ov:
-    lea rsi,[fixture_token]
-    lea rdi,[http_token]
-    mov ecx,32
-    rep movsb
-    lea rdi,[fixture_generate_stop_ov]
+    pop rdi
     call http_register_engine
     jmp .slot_conn
 .with_words:
@@ -190,6 +194,11 @@ test_tools:
     test eax,eax
     jnz fail
     mov byte [http_req_json],0
+    mov byte [http_req_tc_none],1
+    call http_tools_allowed
+    test eax,eax
+    jnz fail
+    mov byte [http_req_tc_none],0
     inc edi
     call http_tools_allowed
     test eax,eax
@@ -449,6 +458,132 @@ fixture_tok_split: db 'ab', 0xe2
 fixture_tok_cont:  db 0x82, 0xac, '.'
 section .text
 
+; An engine that answers with the messages as the model would be given them:
+; "<role>|<text>\x1e" for each, then "tools=<0/1>".
+fixture_generate_msgs:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12,rdi
+    mov qword [rsi+HSTAT_PROMPT_TOKS],1
+    mov qword [rsi+HSTAT_COMP_TOKS],1
+    mov qword [rsi+HSTAT_TPS10],0
+    mov qword [rsi+HSTAT_FINISH],0
+    mov rbx,[r12+HREQ_MSGS_PTR]
+    mov r13,[r12+HREQ_MSG_COUNT]
+.m_lp:
+    test r13,r13
+    jz .m_done
+    lea rdi,[echo_buf]
+    lea r14,[rdi+120]
+    mov rax,[rbx]
+    call http_buf_u64
+    mov byte [rdi],'|'
+    inc rdi
+    call .m_send
+    mov rdi,[rbx+8]
+    mov rsi,[rbx+16]
+    mov rdx,[r12+HREQ_CB_CTX]
+    call [r12+HREQ_STREAM_CB]
+    lea rdi,[echo_buf]
+    mov byte [rdi],0x1e
+    inc rdi
+    call .m_send
+    add rbx,24
+    dec r13
+    jmp .m_lp
+.m_done:
+    lea rdi,[echo_buf]
+    lea r14,[rdi+120]
+    lea rsi,[k_echo_tools]
+    call http_buf_puts
+    movzx eax,byte [http_req_tools]
+    call http_buf_u64
+    call .m_send
+    mov eax,1
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.m_send:                                ; echo_buf up to rdi
+    lea rsi,[echo_buf]
+    sub rdi,rsi
+    xchg rdi,rsi
+    mov rdx,[r12+HREQ_CB_CTX]
+    jmp [r12+HREQ_STREAM_CB]
+
+; An engine that says "Checking. " and then, when the request carried tools, calls one:
+; the call's text is the last message's content. Without tools it stops after the text.
+fixture_generate_call:
+    push r12
+    push r14
+    mov r12,rdi
+    mov r14,rsi
+    mov qword [r14+HSTAT_PROMPT_TOKS],1
+    mov qword [r14+HSTAT_COMP_TOKS],1
+    mov qword [r14+HSTAT_TPS10],0
+    mov qword [r14+HSTAT_FINISH],0
+    lea rdi,[k_checking]
+    mov esi,10
+    mov rdx,[r12+HREQ_CB_CTX]
+    call [r12+HREQ_STREAM_CB]
+    cmp byte [http_req_tools],0
+    je .c_done
+    mov rax,[r12+HREQ_MSG_COUNT]
+    dec rax
+    imul rax,rax,24
+    add rax,[r12+HREQ_MSGS_PTR]
+    mov rcx,[rax+8]
+    mov [http_tc_ptr],rcx
+    mov rcx,[rax+16]
+    mov [http_tc_len],rcx
+    mov qword [r14+HSTAT_FINISH],4
+.c_done:
+    mov eax,1
+    pop r14
+    pop r12
+    ret
+
+; Emits 32600 tabs + "END" when max_tokens <= 1024 (fits 64 KiB response as "stop"),
+; or 32760 tabs when max_tokens > 1024 (exceeds escaped budget -> valid JSON, "length").
+fixture_generate_tabs:
+    push rbx
+    push r12
+    push r14
+    mov r12,rdi
+    mov r14,rsi
+    mov qword [r14+HSTAT_PROMPT_TOKS],1
+    mov qword [r14+HSTAT_COMP_TOKS],1
+    mov qword [r14+HSTAT_TPS10],0
+    mov qword [r14+HSTAT_FINISH],0
+    mov ebx,8150                        ; 8150 * 4 = 32600 tabs -> 65200 escaped B
+    cmp qword [r12+HREQ_MAX_TOKENS],1024
+    jbe .t_lp
+    mov ebx,8190                        ; 8190 * 4 = 32760 tabs -> 65520 escaped B (overflow)
+.t_lp:
+    lea rdi,[fixture_4tabs]
+    mov esi,4
+    mov rdx,[r12+HREQ_CB_CTX]
+    call [r12+HREQ_STREAM_CB]
+    cmp eax,1
+    jne .t_done
+    dec ebx
+    jnz .t_lp
+    cmp qword [r12+HREQ_MAX_TOKENS],1024
+    ja .t_done
+    lea rdi,[fixture_end3]
+    mov esi,3
+    mov rdx,[r12+HREQ_CB_CTX]
+    call [r12+HREQ_STREAM_CB]
+.t_done:
+    mov eax,1
+    pop r14
+    pop r12
+    pop rbx
+    ret
+
 fixture_generate_words:
     push rbx
     push r12
@@ -625,6 +760,8 @@ fixture_fb_rgbx: dd 0xaa332211, 0xbb665544, 0xdeadbeef
 fixture_fb_mask: dd 0x0000f800, 0x000007e0, 0xdeadbeef
                  dd 0x0000001f, 0x0000ffff, 0xdeadbeef
 k_role_pfx:    db 'r=',0
+k_echo_tools:  db 'tools=',0
+k_checking:    db 'Checking. '
 %macro PIECE 1
     db %%e - %%s
 %%s: db %1
@@ -648,6 +785,8 @@ k_echo_k:    db ' k=',0
 k_echo_s:    db ' s=',0
 k_echo_seed: db ' seed=',0
 k_echo_json: db 'json=',0
+fixture_4tabs: db 9,9,9,9
+fixture_end3:  db 'END'
 
 section .data
 rx: times TCP_RX_BUF_CAP db 0
