@@ -35,6 +35,11 @@ Every component in this repository follows four core rules:
 - **Heavy host-side wrappers:** External API proxies, agent framework glue, desktop GUIs, or package managers.
 - **Unfocused mega-PRs or multi-track research dumps.**
 
+## License of Contributions
+
+- **Your contribution is licensed under the repository license.** By opening a PR you agree that your contribution is licensed under the MIT + NO CLAUDE License (`MITNC-1.0`, see [`LICENSE`](LICENSE)). Contributions merged before the license change stay under the original MIT License recorded in [`NOTICE`](NOTICE).
+- **Submit only code you have the right to license this way.** Do not copy GPL, LGPL, AGPL, or other incompatibly licensed third-party code into the repository. If you adapt permissively licensed work (MIT, BSD, public domain), name the source and keep its copyright notice.
+
 ## Pull Request Checklist
 
 Before opening a PR, confirm all of the following:
