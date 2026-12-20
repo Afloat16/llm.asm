@@ -45,6 +45,13 @@ entry:
     mov [system_table],rdx
     mov rax,[rdx+96]
     mov [bs],rax
+    ; Disable the UEFI 5-minute boot watchdog so slow media (e.g. Qwen4 GGUF +
+    ; PLE over USB 2.0) cannot trigger a reset before ExitBootServices.
+    xor edi,edi
+    xor esi,esi
+    xor edx,edx
+    xor ecx,ecx
+    boot_call 256                       ; SetWatchdogTimer(0, 0, 0, NULL)
     ; Detect hypervisor (CPUID.1:ECX[31]) so bare-metal hardware skips VM-only paths
     push rbx
     mov eax,1
