@@ -36,6 +36,137 @@ Gated DeltaNet prefill keeps eight state columns per warp in registers. Convolut
 
 Decode reuses a persistent on-device graph with a single submission per token. Compatible Q8 projections, routed Q4_K Gate and Up, and the Q6_K output head consume per-block Q8 activations with signed DP4A. The router preserves lower expert IDs on ties.
 
+## Experimental Qwen4-35B-A3B GSQ-RCO (SM86)
+
+The opt-in build reads the original `qwen4exp` first split, not a Strata
+repack. Only the routed experts gain IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S,
+IQ3_XXS and IQ3_S support. Gate and Up must use the same format per layer.
+Each CTA handles four rows, one warp per row. Each warp expands a 256-value
+block from GGUF in registers, consumes FP32 activations and accumulates in
+FP32. Both prefill and decode use indexed expert rows, not a grouped tensor
+core GEMM. IQ3_S issues the activation, index and scale loads together and
+uses exact byte-to-float conversion before applying the sign and scale.
+The fixed GGML codebooks are extracted
+at build time (llama.cpp, MIT); the static executable does not link GGML.
+
+From this directory, set `LLAMA` to a llama.cpp checkout with Qwen4 support,
+`FIRST` to the GSQ-RCO IQ3_S 911-tensor first split, `NGRAM` to the
+standalone BF16 ngram_embedding.safetensors, and `WORK` to an empty scratch
+directory with at least 58 GB free. The converter checks the head ranges
+and multipliers against the first split and copies all 128 shards by index.
+It does not requantize the table. Both engines must use the same two files.
+
+```sh
+make -j4 GGML_COMMON="$LLAMA/ggml/src/ggml-common.h" verify test-gguf-ple build/gsq_probe build/gsq_panel
+python3 -B ../dense/audit_sass.py build/kernels.o build/qwen35
+A="$WORK/model-00001-of-00002.gguf"
+B="$WORK/model-00002-of-00002.gguf"
+cp "$FIRST" "$A"
+python3 -B tests/pack_qwen4_ple.py "$NGRAM" "$A" "$B"
+export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0 OPENBLAS_NUM_THREADS=1
+python3 -B tests/test_gsq.py build/gsq_probe "$A" "$LLAMA/build/bin/libggml-base.so" --gpu 0
+build/qwen35 -m "$A" --ple-gguf "$B" --gpu 0 --no-mtp --kv-fp16 --tokens -p 'Name the capital of France.' -n 16
+```
+
+The IQ profile requires PLE for inference and defaults to MTP off. With the
+40-layer split layout (head, BF16 token table, trunk, unused MTP tail),
+the host gathers only the requested embedding rows alongside PLE. The
+four output descriptors are rebased for upload, so all trunk offsets
+and slice views stay unchanged. Other layouts retain full upload. The
+PLE convolution reads the GGUF tap type independently of the host table.
+
+For indexed Qwen4-35B-A3B GSQ-RCO IQ3_S, build with `SASS_DEFINES=-DGSQ_MMQ`
+and the same `GGML_COMMON` as above. Replace `--no-mtp` with `--mtp` to
+opt in to greedy speculative decode (`--temp 0 --kv-fp16`, CLI or chat).
+The engine uploads the full first shard including its BF16 token table and
+Q4_K next-token block 40. Do not replace either trunk tensor with a separate
+draft GGUF. `make test-mtp` with the same build variables plus `MODEL="$A"
+PLE="$B" GPU=0` checks IDs against trunk-only decode. Unsupported MTP
+geometry, sampling and the serving ABI are rejected.
+
+One next-token block is reused autoregressively. The default is one
+proposal and two verify rows. A clean build with `-DMTP_K=2` or `-DMTP_K=3`
+uses three or four verify rows, respectively. Only the two-row case uses
+paired SM86 Q8_0 and Q6_K MMVQ. Verify preserves the single-row reduction
+order, updates index pools at each live position and selects pools per
+causal row from 2052 KV entries on. The optional prefill Stream-K plan is
+not the decode schedule. Near capacity the engine commits one token at
+a time. In chat, `/stats` reports accepted proposals / draft rounds;
+divide by K as well for the fraction of proposals accepted.
+
+The Q4_K/Q5_K Stream-K minimum term now zeros both operands of unused
+TF32 lanes on an odd tail: zero times an
+uninitialized NaN is not zero. To test that path add
+`SASS_DEFINES=-DGSQ_PACKED_K` to the build. The default remains
+`--no-kq-gemm` because the two paths choose different greedy IDs even
+after fixing the nonfinite values. This is a short-context text path;
+there is no long-context QSA selection. The 16-token France probe keeps
+the original logits, including the sub-threshold cosine against llama.cpp.
+Matching expert probes or greedy IDs alone do not establish parity.
+
+### Short-batch MMQ experiment (SM86 only)
+
+This is an opt-in alternative, not the default and not a parity pass. Use
+the same first split, BF16 PLE shard and GPU environment as above:
+
+```sh
+make -j4 GGML_COMMON="$LLAMA/ggml/src/ggml-common.h" SASS_DEFINES=-DGSQ_MMQ verify test-gguf-ple build/gsq_probe build/gsq_panel build/gsq_group_probe build/gsq_layout_probe
+python3 -B ../dense/audit_sass.py build/kernels.o build/qwen35
+python3 -B tests/test_gsq.py build/gsq_probe "$A" "$LLAMA/build/bin/libggml-base.so" --gpu 0 --q8
+python3 -B tests/test_gsq.py build/gsq_layout_probe "$A" "$LLAMA/build/bin/libggml-base.so" --gpu 0 --q8
+build/gsq_group_probe "$A" 0
+```
+
+The flag enables packed K projections and a separate per-32 Q8 view for
+IQ projections. The Q4_K/Q5_K minimum correction uses a second TF32
+fragment for the bits lost from the scaled minimum. At B=16 the 2048
+to 256 router uses TF32 HMMA; batched BF16 projections round inputs to
+BF16, using HMMA on aligned 2048-wide rows. Single columns keep FP32 X.
+Aligned IQ4_XS projections expand once into the inactive scatter
+workspace as signed LUT bytes and separate half-precision subblock
+multipliers and block scales. Apply the latter only after all eight
+32-wide subblock dots have accumulated. This does not
+convert the GGUF file or persist a second copy of IQ4_XS weights.
+For B=2..16, top-8 of 256, width 2048 and expert width 512, warp
+ballots group slots by expert. Each active warp expands one weight row
+once, reuses it across matching slots and writes results by original
+slot. IQ3_S uses this path for gate/up and down; IQ3_XXS, IQ2_XXS,
+IQ2_XS and IQ2_S support grouped gate/up when the types match. Other
+shapes and projections retain the indexed path. The down reduction keeps
+router rank order. The group probe compares grouped and indexed IQ3_S
+outputs bit for bit for every supported batch size.
+
+At B=16, adjacent HC down and inject views share an IMMA projection.
+Four CTAs per output tile walk pairs of 256-weight blocks and their
+partials are added in order. The four-row tail reads only valid rows.
+HC up uses one warp per 16x16 tile; shared down uses two 256-wide
+partials per tile. HC norm uses 512 threads per 2048-element stream.
+The fused 128-wide DeltaNet path uses float4 Q/K and output reductions
+and eight lanes per state column. These paths require SM86 and GSQ_MMQ.
+With MTP off only the last row needs the last FFN after attention has
+updated the state for every token.
+
+Use `--q8` only with this probe build: it checks the gate/up result
+against CPU-dequantized weights on a rounded input, then checks down
+independently on the rounded GPU gate/up output. Keep the original probe
+without `--q8` for the unrounded build. Q8 rounds half steps away from
+zero. The approximate reciprocals and floating-point reduction order
+are not guaranteed bit-exact against CUDA. This build still misses the
+short-probe cosine and perplexity targets. Rebuild without `-DGSQ_MMQ`
+to restore the prior path.
+
+`build/gsq_panel FIRST PLE IDS.u32 GPU` and the test adapter
+`reference FIRST --panel16 < IDS.u32` each warm up once, reset state and
+emit one little-endian `<QQ16I` record: time through first greedy ID (ns),
+time for 15 more IDs (ns), then the 16 IDs. Prompt size: 1 to 512 tokens.
+
+For a teacher-forced check, run `build/gsq_panel FIRST PLE IDS.u32 GPU ppl`
+and `reference FIRST --ppl < IDS.u32` on the same 17 to 512 raw IDs. Both
+condition on the first 16 and emit one full FP32 logit vector for each
+subsequent target, in order, with no sampling. Compute mean negative log
+likelihood with log-sum-exp and report exp(mean SASS NLL - mean reference
+NLL). Do not include this diagnostic in the throughput measurements.
+
 ## Options
 
 | Option | Behavior |

@@ -19,7 +19,8 @@ CASES = [
 
 def generate(cfg, prompt, count, *options):
     command = [cfg.executable, "-m", cfg.model, "--ple-gguf", cfg.ple, "--gpu", str(cfg.gpu),
-               "--max-seq", "4096", "--tokens", "-n", str(count), "-p", prompt, *options]
+               "--max-seq", "8192" if cfg.gsq else "4096", "--temp", "0",
+               "--tokens", "-n", str(count), "-p", prompt, *options]
     return list(map(int, subprocess.check_output(command, timeout=120).split()))
 
 
@@ -29,15 +30,20 @@ def main():
     p.add_argument("model")
     p.add_argument("ple")
     p.add_argument("--gpu", type=int, required=True)
+    p.add_argument("--gsq", action="store_true", help="SM86 GSQ_MMQ: explicit --mtp, FP16 KV")
     cfg = p.parse_args()
     failures = 0
-    for kv in ("--kv-fp16", "--kv-fp32"):
-        for prompt, count in CASES:
+    cases = CASES
+    mtp_options = ("--mtp",) if cfg.gsq else ()
+    if cfg.gsq:
+        cases = CASES[:1] + [CASES[4], (FILLER * 120 + "Continue this story for 500 words.", 128)]
+    for kv in (("--kv-fp16",) if cfg.gsq else ("--kv-fp16", "--kv-fp32")):
+        for prompt, count in cases:
             single = generate(cfg, prompt, count, "--no-mtp", kv)
-            mtp = generate(cfg, prompt, count, kv)
+            mtp = generate(cfg, prompt, count, kv, *mtp_options)
             split = next((i for i, (a, b) in enumerate(zip(single, mtp)) if a != b),
                          min(len(single), len(mtp)) if len(single) != len(mtp) else None)
-            ok = bool(single) and single == mtp
+            ok = single == mtp and len(single) >= 2
             failures += not ok
             print(f"{'ok  ' if ok else 'FAIL'} {kv} {prompt[:32]!r}: {len(single)}/{len(mtp)} IDs, "
                   f"first difference {split}", flush=True)
@@ -45,7 +51,7 @@ def main():
                 # A changing baseline cannot establish a verify-path regression.
                 # Keep the original failure even if a retry happens to match.
                 repeat_single = generate(cfg, prompt, count, "--no-mtp", kv)
-                repeat_mtp = generate(cfg, prompt, count, kv)
+                repeat_mtp = generate(cfg, prompt, count, kv, *mtp_options)
                 print(f"     repeat matches: --no-mtp={single == repeat_single}, "
                       f"MTP={mtp == repeat_mtp}", flush=True)
     assert not failures, f"{failures} cases differ"

@@ -1693,6 +1693,11 @@ ag_stream_feed:
 
 ; TUI output callback: streams model text directly into Left Chat + COM1
 ; agent_apply_temp: send [agent_temp_milli] / 1000 to the engine's sampler.
+%ifdef BM_GSQ_MTP
+%define AGENT_DEFAULT_TEMP 0            ; greedy decode enables the speculative graph
+%else
+%define AGENT_DEFAULT_TEMP 600
+%endif
 agent_apply_temp:
     cvtsi2ss xmm0,dword [agent_temp_milli]
     divss xmm0,[k_os_f1000]
@@ -2568,7 +2573,7 @@ os_main_run:
     mov dword [q35_hud_metrics+HM_THINK_ON],1
     mov byte [agent_tools_on],1
     mov byte [agent_http_tools],0
-    mov dword [agent_temp_milli],600    ; sampling temperature 0.6 (/temp)
+    mov dword [agent_temp_milli],AGENT_DEFAULT_TEMP
     call agent_apply_temp
     mov byte [agent_kv_started],0
     mov byte [agent_need_im_end],0
@@ -2660,7 +2665,7 @@ os_main_run:
     mov dword [q35_hud_metrics+HM_THINK_ON],1
     mov byte [agent_tools_on],1
     mov byte [agent_http_tools],0
-    mov dword [agent_temp_milli],600    ; sampling temperature 0.6 (/temp)
+    mov dword [agent_temp_milli],AGENT_DEFAULT_TEMP
     call agent_apply_temp
     call os_theme_init
     call app_fs_init

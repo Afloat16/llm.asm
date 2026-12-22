@@ -3,8 +3,32 @@ SHARED := ../../../../shared
 BUILD := build
 # make SASS_DEFINES=-DSASS_SM120 builds for the RTX 5090 (see ../../../PORTING_SM120.md).
 ASM := nasm $(ASMFLAGS) $(SASS_DEFINES) -Werror -f elf64 -I./ -I$(BUILD)/ -I../../../runtime/http-server/ -I$(BASE)/ -I$(SHARED)/
+ifneq ($(filter -DGSQ_MMQ,$(SASS_DEFINES)),)
+ifeq ($(GGML_COMMON),)
+$(error GSQ_MMQ requires GGML_COMMON)
+endif
+ifneq ($(filter -DSASS_SM120,$(SASS_DEFINES)),)
+$(error GSQ_MMQ is SM86 only)
+endif
+endif
+ifneq ($(GGML_COMMON),)
+ASM += -DQWEN4_GSQ
+$(BUILD)/main.o: $(BUILD)/iq.bin
+$(BUILD)/iq.bin: tests/iq_tables.py $(GGML_COMMON) $(BUILD)/sass.flags | $(BUILD)
+	python3 -B $< "$(GGML_COMMON)" $@ $(if $(findstring -DGSQ_MMQ,$(SASS_DEFINES)),--xs)
+endif
+.DEFAULT_GOAL := all
+$(BUILD)/kernels.o: kernels_iq.inc kernels_gsq_k.inc kernels_gsq_stream.inc kernels_gsq_wy.inc kernels_gsq_mmq.inc
 DISASM ?= nvdisasm
 OBJS := $(addprefix $(BUILD)/,main.o kernels.o nvrm.o math.o syscalls.o tokenizer.o pretok.o)
+$(BUILD)/gsq_probe.o $(BUILD)/gsq_panel.o: $(BUILD)/%.o: tests/%.asm $(BUILD)/main.o
+	$(ASM) -o $@ $<
+$(BUILD)/gsq_group_probe.o: tests/gsq_probe.asm tests/gsq_group.inc $(BUILD)/main.o
+	$(ASM) -DGSQ_GROUP_TEST -o $@ $<
+$(BUILD)/gsq_layout_probe.o: tests/gsq_probe.asm $(BUILD)/main.o
+	$(ASM) -DGSQ_TEST_LAYOUTS -o $@ $<
+$(BUILD)/gsq_probe $(BUILD)/gsq_panel $(BUILD)/gsq_group_probe $(BUILD)/gsq_layout_probe: $(BUILD)/%: $(BUILD)/%.o $(filter-out $(BUILD)/main.o,$(OBJS))
+	ld -static -nostdlib -z noexecstack -o $@ $^
 .PHONY: all verify clean FORCE
 all: $(BUILD)/qwen35
 clean:
@@ -13,7 +37,7 @@ $(BUILD):
 	mkdir -p $@
 # Rebuild the objects that depend on SASS_DEFINES (e.g. -DSASS_SM120) when it changes.
 $(BUILD)/sass.flags: FORCE | $(BUILD)
-	@echo '$(SASS_DEFINES)' | cmp -s - $@ || echo '$(SASS_DEFINES)' > $@
+	@echo '$(SASS_DEFINES) $(GGML_COMMON)' | cmp -s - $@ || echo '$(SASS_DEFINES) $(GGML_COMMON)' > $@
 $(BUILD)/main.o: main.asm $(BUILD)/sass.flags $(wildcard *.inc) gguf_qwen35.asm $(wildcard host_*.asm) | $(BUILD)
 	$(ASM) -o $@ $<
 $(BUILD)/q8_imma.inc: base_kernels/kernels_prefill_sm86.asm Makefile | $(BUILD)
@@ -206,10 +230,11 @@ test-pdl: $(BUILD)/libpdl_test.so tests/test_pdl_bake.py
 # GPU checks (need a GPU, so not in CI). Build with the same SASS_DEFINES as the target, e.g.
 #   make SASS_DEFINES=-DSASS_SM120 test-mtp MODEL=qwen4.gguf PLE=qwen4-ple.gguf GPU=0
 # test-mtp checks MTP against --no-mtp on Qwen4 (SM86 or SM120).
+# GSQ is opt-in: test the actual speculative path, not two trunk-only runs.
 GPU ?= 0
 .PHONY: test-mtp test-long-prefill test-max-seq-hint
 test-mtp: $(BUILD)/qwen35
-	python3 tests/test_mtp.py $(BUILD)/qwen35 "$(MODEL)" "$(PLE)" --gpu $(GPU)
+	python3 tests/test_mtp.py $(BUILD)/qwen35 "$(MODEL)" "$(PLE)" --gpu $(GPU) $(if $(filter -DGSQ_MMQ,$(SASS_DEFINES)),--gsq)
 test-long-prefill: $(BUILD)/qwen35
 	python3 tests/test_long_prefill.py $(BUILD)/qwen35 "$(MODEL)" --gpu $(GPU) $(if $(PLE),--ple-gguf "$(PLE)")
 test-max-seq-hint: $(BUILD)/qwen35
