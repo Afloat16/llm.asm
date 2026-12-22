@@ -2970,6 +2970,10 @@ gsq_hc_ready: resq 1
 gsq_mmvq_nw2: resb 1
 gsq_force_mmq: resb 1
 section .rodata
+extern k_gsq_verify_iq2xxs_gu,k_gsq_verify_iq2xs_gu,k_gsq_verify_iq3xxs_gu,k_gsq_verify_iq3s_gu,k_gsq_verify_iq2s_gu
+extern k_gsq_verify_iq3xxs_down,k_gsq_verify_iq3s_down,k_gsq_verify_iq2s_down
+gsq_verify_gu: dd k_gsq_verify_iq2xxs_gu,k_gsq_verify_iq2xs_gu,k_gsq_verify_iq3xxs_gu,0,0,k_gsq_verify_iq3s_gu,k_gsq_verify_iq2s_gu
+gsq_verify_down: dd 0,0,k_gsq_verify_iq3xxs_down,0,0,k_gsq_verify_iq3s_down,k_gsq_verify_iq2s_down
 gsq_gu_table: dd k_gsq_gu16_iq2xxs,k_gsq_gu16_iq2xs,k_gsq_gu16_iq3xxs,0,0,k_gsq_gu16,k_gsq_gu16_iq2s
 gsq_down_table: dd 0,0,k_gsq_down16_iq3xxs,0,0,k_gsq_down16,k_gsq_down16_iq2s
 %ifndef SASS_SM120
@@ -3055,7 +3059,14 @@ gsq_slot_args:
 ; RDX = expert matrix; RSI = activation; ECX = elements/token.
 gsq_group_args:
     mov r10d,k_gsq_pack
+    cmp byte [mtp_verify_snap],0
+    je .prompt
+    mov r11d,1                      ; MMVQ rounds the activation scale to FP16
+    call gsq_qact.with_mode
+    jmp .ready
+.prompt:
     call gsq_qact.with_kernel
+.ready:
     WEIGHT_VA 0,rdx
     mov [args+8],rsi
     call gsq_slot_args
@@ -3126,6 +3137,11 @@ gsq_group_gu:
     mov dword [grid_z],2
     mov eax,[rdx+tensor.type]
     mov edi,[gsq_gu_table+rax*4-16*4]
+    cmp byte [mtp_verify_snap],0
+    je .prompt_gu
+    mov edi,[gsq_verify_gu+rax*4-16*4]
+    jmp .launch
+.prompt_gu:
     cmp eax,21
     jne .launch
     cmp qword [batch],24
@@ -3307,6 +3323,11 @@ gsq_group_down:
     mov [args+16],rax
     mov eax,[rdx+tensor.type]
     mov edi,[gsq_down_table+rax*4-16*4]
+    cmp byte [mtp_verify_snap],0
+    je .prompt_down
+    mov edi,[gsq_verify_down+rax*4-16*4]
+    jmp .launch
+.prompt_down:
     cmp eax,21
     jne .launch
     cmp qword [batch],24
@@ -3425,63 +3446,168 @@ emit_fast_gemv:
     ; Verify against decode, not the prompt-batch MMF/MMQ thresholds.
     cmp byte [mtp_verify_snap],0
     je .prompt_batch
-    cmp qword [batch],2
-    jne .b2_8_per_tok
-    test ecx,ecx
-    jnz .b2_8_per_tok
+    cmp qword [batch],4
+    ja .b2_8_per_tok
     cmp byte [use_imma],0
     je .b2_8_per_tok
-    cmp dword [rdi+tensor.type],14
-    jne .verify_try_q8
-    cmp dword [rdi+tensor.k],2048
-    jne .b2_8_per_tok
-    jmp .gsq_verify_pair
-.verify_try_q8:
+    cmp byte [gsq_iq],0
+    je .b2_8_per_tok
+    mov eax,[rdi+tensor.k]
+    test eax,255
+    jnz .b2_8_per_tok
+    cmp eax,MAX_WIDTH
+    ja .b2_8_per_tok
     cmp dword [rdi+tensor.type],8
+    je .verify_q8_shape
+    test ecx,ecx
+    jnz .b2_8_per_tok
+    cmp dword [rdi+tensor.type],30
+    je .verify_bf16_shape
+    cmp dword [rdi+tensor.type],14
+    je .verify_batch
+    cmp dword [rdi+tensor.type],23
+    je .verify_batch
+    cmp byte [kq_gemm_off],0
     jne .b2_8_per_tok
+    mov eax,[rdi+tensor.type]
+    sub eax,12
+    cmp eax,1
+    ja .b2_8_per_tok
+    mov rax,[rdi+tensor.offset]
+    add rax,[weights]
+    test eax,15
+    jnz .b2_8_per_tok
+    jmp .verify_batch
+.verify_q8_shape:
     cmp qword [rdi+tensor.imma],0
     je .b2_8_per_tok
-    test dword [rdi+tensor.k],1023
+    test ecx,ecx
+    jnz .verify_shared
+    cmp eax,256
+    je .verify_batch
+    test eax,1023
     jnz .b2_8_per_tok
-.gsq_verify_pair:
-    ; One quantizer grid, two complete contiguous Q8_1 rows. Do not
-    ; reuse a cached single-row quantization across this call.
-    extern k_gsq_verify_q6,k_gsq_verify_q8
+    jmp .verify_batch
+.verify_shared:
+    cmp ecx,3
+    jne .b2_8_per_tok
+    cmp eax,512
+    jne .b2_8_per_tok
+    ; Scaled shared down first rounds its FP32 input just as B=1 does.
+    mov ecx,512
+    mov r10d,k_gsq_qact
+    mov r11d,1
+    call gsq_qact.with_mode
+    jmp .verify_batch
+
+; symbol, threads, shared bytes, register limits for B=2,3,4.
+; Each limit includes the two registers reserved by the native SM86 QMD.
+%macro VERIFY_OP 6
+    extern %1 %+ _b2,%1 %+ _b3,%1 %+ _b4
+    mov edi,%1 %+ _b2
+    mov ecx,%4
+    mov eax,%1 %+ _b3
+    cmp qword [batch],3
+    cmove edi,eax
+    mov eax,%5
+    cmove ecx,eax
+    mov eax,%1 %+ _b4
+    cmova edi,eax
+    mov eax,%6
+    cmova ecx,eax
+    OP_EX edi,rsi,%2,ecx,%3
+    jmp .verify_done
+%endmacro
+.verify_bf16_shape:
+    cmp eax,2048
+    jne .b2_8_per_tok
+    cmp dword [rdi+tensor.row],4096
+    jne .b2_8_per_tok
+    push rbx
+    mov rbx,rdi
+    WEIGHT_VA 0,rbx
+    mov [args+8],rsi
+    mov [args+16],rdx
+    mov esi,[rbx+tensor.n]
+    mov [args+24],esi
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    VERIFY_OP k_gsq_verify_bf16,256,1024,56,64,72
+.verify_batch:
+    ; All B rows are contiguous. A hit skips the quantizer, so the launch
+    ; must explicitly reset both grid dimensions. Invalidate at producers,
+    ; not between consumers of the same norm (Q/K/V, shared GU).
     push rbx
     push rdx
+    push r8
     mov rbx,rdi
     mov rdi,rsi
     mov ecx,[rbx+tensor.k]
-    add ecx,ecx
-    mov qword [decode_q_input],0
+    imul ecx,[batch]
     call emit_decode_quant
-    mov qword [decode_q_input],0
+    pop r8
     pop rdx
+    mov dword [grid_y],1
+    mov dword [grid_z],1
     mov esi,[rbx+tensor.n]
-    cmp dword [rbx+tensor.type],14
-    je .verify_q6_pair
+    cmp dword [rbx+tensor.type],8
+    jne .verify_k
     ARG64_AT 0,[rbx+tensor.imma]
     mov [args+0x10],rdx
     mov [args+0x18],esi
     ARG32_AT 0x1c,[rbx+tensor.k]
     ARG32_AT 0x20,[rbx+tensor.row]
+    mov [args+0x28],r8
     ARG64_AT 0x70,[imma_q]
     ARG64_AT 0x78,[imma_sc]
-    OP_EX k_gsq_verify_q8,rsi,128,48,1024   ; max R39 + two reserved
-    jmp .verify_pair_done
-.verify_q6_pair:
+    cmp dword [rbx+tensor.k],512
+    jbe .verify_short
+    VERIFY_OP k_gsq_verify_q8,128,2048,64,64,72
+.verify_short:
+    add esi,3
+    shr esi,2
+    cmp dword [rbx+tensor.k],256
+    jne .verify_sd
+    VERIFY_OP k_gsq_verify_hc,128,1024,48,56,64
+.verify_sd:
+    VERIFY_OP k_gsq_verify_sd,128,1024,56,64,72
+.verify_k:
+    cmp dword [rbx+tensor.type],23
+    jne .verify_k_block
+    WEIGHT_VA 0,rbx
+    ARG64_AT 8,[imma_q]
+    ARG64_AT 0x10,[imma_sc]
+    mov [args+0x18],rdx
+    ARG64_AT 0x20,[iq_va]
+    mov [args+0x28],esi
+    ARG32_AT 0x2c,[rbx+tensor.k]
+    ARG32_AT 0x30,[rbx+tensor.row]
+    mov dword [args+0x34],0
+    VERIFY_OP k_gsq_verify_xs,128,2048,96,96,96
+.verify_k_block:
     mov [args],rdx
     WEIGHT_VA 8,rbx
     ARG64_AT 0x10,[imma_q]
     ARG64_AT 0x18,[imma_sc]
     mov [args+0x20],esi
-    mov dword [args+0x24],8
+    mov eax,[rbx+tensor.k]
+    shr eax,8
+    mov [args+0x24],eax
     ARG32_AT 0x28,[rbx+tensor.row]
     mov dword [args+0x2c],0
-    OP_EX k_gsq_verify_q6,rsi,128,56,1024   ; max R53 + two reserved
-.verify_pair_done:
+    cmp dword [rbx+tensor.type],14
+    jne .verify_k45
+    VERIFY_OP k_gsq_verify_q6,128,2048,72,80,80
+.verify_k45:
+    cmp dword [rbx+tensor.type],13
+    jne .verify_k4
+    VERIFY_OP k_gsq_verify_q5k,128,2048,88,88,96
+.verify_k4:
+    VERIFY_OP k_gsq_verify_q4k,128,2048,88,88,96
+.verify_done:
     pop rbx
-    mov dword [grid_y],2
+    mov eax,[batch]
+    mov [grid_y],eax
     ret
 .prompt_batch:
     ; B = 2..8: match llama.cpp MMF (F32 M=256 from B=4; BF16 M>=512 from B=2,
@@ -7960,6 +8086,8 @@ emit_one_layer:
     call gsq_group_iq1m
     jmp .moe_down
 .try_group_iq:
+    cmp byte [mtp_verify_snap],0
+    jne .gu_shape
     ; Match llama.cpp get_mmvq_mmid_max_batch_turing_plus on SM86:
     ; IQ3_S (21): grouped >= 7; IQ3_XXS (18), IQ2_S (22): >= 8; IQ2_XXS/XS: >= 9.
     mov ecx,9
@@ -7973,6 +8101,7 @@ emit_one_layer:
     cmove ecx,r8d
     cmp [batch],rcx
     jb .check_group_down
+.gu_shape:
     sub eax,16
     cmp eax,6
     ja .check_group_down
@@ -7984,6 +8113,8 @@ emit_one_layer:
 .check_group_down:
     mov rdx,[r13+ED]
     mov eax,[rdx+tensor.type]
+    cmp byte [mtp_verify_snap],0
+    jne .bucket_down_shape
     mov ecx,9
     mov r8d,7
     cmp eax,21
@@ -7995,6 +8126,7 @@ emit_one_layer:
     cmove ecx,r8d
     cmp [batch],rcx
     jb .indexed_gu
+.bucket_down_shape:
     sub eax,16
     cmp eax,6
     ja .indexed_gu
@@ -8541,6 +8673,8 @@ emit_one_layer:
 %ifdef GSQ_MMQ
     mov rdx,[r13+ED]
     mov eax,[rdx+tensor.type]
+    cmp byte [mtp_verify_snap],0
+    jne .down_shape
     mov ecx,9
     mov r8d,7
     cmp eax,21
@@ -8552,6 +8686,7 @@ emit_one_layer:
     cmove ecx,r8d
     cmp [batch],rcx
     jb .indexed_down
+.down_shape:
     sub eax,16
     cmp eax,6
     ja .indexed_down
@@ -9292,7 +9427,7 @@ emit_decode_quant:
     ; RDI is the FP32 input and ECX is the number of elements.
     cmp rdi,[decode_q_input]
     jne .quantize
-    ; The length matters only for the two-token MTP verify. The
+    ; The length matters for multi-row MTP verify. The
     ; inline-Q8 writers (D2, D4, D8) set decode_q_input with length 0. D2's run at
     ; batch 1 only; at batch>1 a zero length re-quantizes the same FP32 rows.
     cmp qword [batch],1

@@ -2916,7 +2916,8 @@ KERNEL k_idx_score_vec
     S_IMAD_WIDE_U32_I   R6, R0, 8, R6, CTRL_ALU(6)
 
     ; nv = (start_pos + b + 1) >> 2, n_pool_real = (start_pos + B) >> 2
-    S_IADD3_R           R10, R14, R2, RZ, CTRL_WAIT(8, 6)
+    ; Both state loads still read R10:R11. Retire start_pos AND B before reusing R10.
+    S_IADD3_R           R10, R14, R2, RZ, CTRL_WAIT(24, 6)
     S_IADD3_I           R10, R10, 1, RZ, CTRL_ALU(6)
     S_SHF_R_U32_I       R10, R10, 2, CTRL_ALU(1)        ; R10 = nv
     S_IADD3_R           R11, R14, R15, RZ, CTRL_WAIT(16, 6)

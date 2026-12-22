@@ -1494,11 +1494,36 @@ KERNEL k_profile_marker
 %include "resident_top2.inc"
 %endif
 %ifdef GSQ_MMQ
-; Append only: keep all original SM86 kernel offsets and instruction bytes.
-KERNEL k_gsq_verify_q8
-    GSQ_Q8_MMVQ 1
-KERNEL k_gsq_verify_q6
-    GSQ_Q6_MMVQ 1
+%include "kernels_gsq_verify.inc"
+%macro VERIFY_ENTRIES 1
+KERNEL k_gsq_verify_q8_b %+ %1
+    GSQ_Q8_MMVQ %1
+KERNEL k_gsq_verify_q6_b %+ %1
+    GSQ_Q6_MMVQ %1
+KERNEL k_gsq_verify_q5k_b %+ %1
+    EMIT_MV_Q45K_MMVQ 5,%1
+KERNEL k_gsq_verify_q4k_b %+ %1
+    EMIT_MV_Q45K_MMVQ 4,%1
+KERNEL k_gsq_verify_hc_b %+ %1
+    VERIFY_SHORT %1,256
+KERNEL k_gsq_verify_sd_b %+ %1
+    VERIFY_SHORT %1,512
+KERNEL k_gsq_verify_bf16_b %+ %1
+    VERIFY_BF16 %1
+KERNEL k_gsq_verify_xs_b %+ %1
+    GSQ_XS_MMVQ %1
+%endmacro
+VERIFY_ENTRIES 2
+VERIFY_ENTRIES 3
+VERIFY_ENTRIES 4
+GSQ_GROUP k_gsq_verify_iq3s_gu,8,21,0,2
+GSQ_GROUP k_gsq_verify_iq3xxs_gu,8,18,0,2
+GSQ_GROUP k_gsq_verify_iq2xxs_gu,8,16,0,2
+GSQ_GROUP k_gsq_verify_iq2xs_gu,8,17,0,2
+GSQ_GROUP k_gsq_verify_iq2s_gu,8,22,0,2
+GSQ_GROUP k_gsq_verify_iq3s_down,8,21,1,2
+GSQ_GROUP k_gsq_verify_iq3xxs_down,8,18,1,2
+GSQ_GROUP k_gsq_verify_iq2s_down,8,22,1,2
 %endif
 sass_end:
 

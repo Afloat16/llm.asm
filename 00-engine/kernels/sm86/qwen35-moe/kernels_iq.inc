@@ -774,7 +774,7 @@ KERNEL %1
     %assign i 0
     %rep %2/2
         S_NOP CTRL_WAIT(1<<i,1)
-        %if %4 = 1 && i = 3
+        %if %4 = 1 && i = 3 && %5 != 2
             ; All 8 weight blocks have retired. Reuse their address registers
             ; for the first X row while the pair-3 LUT lookups are in flight.
             ADDR R30,R6,R2,1024
@@ -796,11 +796,17 @@ KERNEL %1
             S_LOP3_I (v+7),(u+2),1,LOP3_AND,CTRL_ALU(1)
             S_LOP3_I (v+8),(u+2),2,LOP3_AND,CTRL_ALU(1)
             S_LOP3_I (u+4),(u+4),15,LOP3_AND,CTRL_ALU(1)
-            S_F16_TO_F32_H0 u,u,CTRL_ALU(4)
+            %if %5 != 2
+                S_F16_TO_F32_H0 u,u,CTRL_ALU(4)
+            %else
+                S_NOP CTRL_ALU(4)
+            %endif
             S_IMAD_I (u+1),(v+7),256,(u+1),CTRL_ALU(1)
             S_IMAD_I (u+2),(v+8),128,(v+6),CTRL_ALU(1)
         %else
-            S_F16_TO_F32_H0 u,u,CTRL_ALU(1)
+            %if %5 != 2
+                S_F16_TO_F32_H0 u,u,CTRL_ALU(1)
+            %endif
             %if %3 = 18 || %3 = 16
                 S_IMAD_I (u+3),(u+4),65536,(u+3),CTRL_ALU(1)
                 S_SHF_R_U32_I (u+4),(u+4),12,ALU
@@ -823,7 +829,9 @@ KERNEL %1
                 %endif
             %endif
         %endif
-            S_IMAD_I (u+4),(u+4),2,R28,CTRL_ALU(1)
+            %if %5 != 2
+                S_IMAD_I (u+4),(u+4),2,R28,CTRL_ALU(1)
+            %endif
             S_IMAD_WIDE_U32_I v,(u+3),8,R24,CTRL_ALU(4)
         %if %3 = 21 || %3 = 18
             S_IMAD_WIDE_U32_I (v+2),(u+1),4,R24,CTRL_ALU(1)
@@ -831,7 +839,11 @@ KERNEL %1
         %else
             S_IMAD_WIDE_U32_I (v+2),(u+1),8,R24,CTRL_ALU(2)
         %endif
-            S_I2F_S32 (u+4),(u+4),CTRL_ALU(6)
+            %if %5 = 2
+                S_PRMT_I u,u,0x5410,(u+4),CTRL_ALU(6)
+            %else
+                S_I2F_S32 (u+4),(u+4),CTRL_ALU(6)
+            %endif
             S_LDG_E_64 (v+6),v,masks,CTRL_WR(4,1)
         %if %3 = 21 || %3 = 18
             S_LDG_E (u+1),(v+2),grid,CTRL_WR(4,1)
@@ -839,13 +851,17 @@ KERNEL %1
         %else
             S_LDG_E_64 (v+8),(v+2),grid,CTRL_WR(4,2)
         %endif
-        %if %3 = 21 && !%5
+        %if %5 = 2
+            ; Keep d and ls separate for MMVQ, including IQ2 half-scales.
+        %elif %3 = 21 && !%5
             ; Preserve the separate FP16 block d (H1) and odd integer ls (H0).
             S_F32_TO_F16_PACK u,u,(u+4),ALU
         %else
             S_FMUL_R u,u,(u+4),CTRL_ALU(4)
         %endif
-        %if %3 = 18
+        %if %5 = 2
+            ; Integer division happens after the dot product.
+        %elif %3 = 18
             S_FMUL_I u,u,0x3e800000,ALU
         %elif %3 != 21
             S_FMUL_I u,u,0x3e000000,ALU
@@ -876,7 +892,9 @@ KERNEL %1
     %endrep
     S_ISETP_U32_I CMP_EQ,P5,R0,0,CTRL_YLD(13)
     ; Precompute per-warp zero-bank-conflict SMEM offsets (80 B/block = 20 banks).
-%if %4 = 1
+%if %5 = 2
+    VERIFY_IQ_ROWS %3,%4
+%elif %4 = 1
     S_SHF_R_U32_I R1,R1,2,CTRL_ALU(1)
     S_LOP3_I R24,R0,3,LOP3_AND,CTRL_ALU(1)
     S_SHL_I R25,R0,1,CTRL_ALU(4)

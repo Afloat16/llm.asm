@@ -612,8 +612,7 @@ KERNEL k_shared_gu_q8_dp4a
 %ifdef GSQ_MMQ
 ; Planar Q8_0 x Q8_1 DP4A GEMV matching llama.cpp mmvq.cu (VDR=2, nwarps=4, batch=1).
 ; 1 CTA (128 threads) = 1 row; K multiple of 1024; regs = 32, shmem = 1024.
-; %1=1: two contiguous rows of activations, no residual or gate scaling.
-; Share only the weight loads; keep the two decode reductions independent.
+; %1 = 0 for decode, 2..4 for batched verify.
 %macro GSQ_Q8_MMVQ 1
     S_S2R R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -643,34 +642,18 @@ KERNEL k_shared_gu_q8_dp4a
     S_IMAD_WIDE_U32_I R8, R15, 1, R8, CTRL_ALU(1)      ; x_q_ptr
     S_IMAD_WIDE_U32_I R26, R13, 8, R26, CTRL_ALU(1)    ; x_sc_ptr
 %if %1
-    S_SHF_R_U32_I R30, R3, 2, CTRL_ALU(6)
-    S_IMAD_WIDE_U32_I R32, R3, 1, R8, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I R34, R30, 1, R26, CTRL_ALU(1)
-    S_MOV_I R31, F32_ZERO, CTRL_ALU(6)
-%endif
+    VERIFY_Q8 %1
+%else
     S_SHF_R_U32_I R3, R3, 10, CTRL_ALU(6)              ; n_iters = K / 1024
 .q8m_lp:
     S_LDG_E_64 R16, R6, 0, CTRL_WR(0, 1)
     S_LDG_E_64 R18, R8, 0, CTRL_WR(1, 1)
     S_LDG_E_U16 R20, R10, 0, CTRL_WR(2, 1)
     S_LDG_E R21, R26, 0, CTRL_WR(3, 1)
-%if %1
-    S_LDG_E_64 R36, R32, 0, CTRL_WR(4, 1)
-    S_LDG_E R38, R34, 0, CTRL_WR(5, 1)
-%endif
     S_IDP4A_S8 R22, R16, R18, RZ, CTRL_WAIT(3, 6)
     S_IDP4A_S8 R22, R17, R19, R22, CTRL_ALU(6)
     S_I2F_S32 R22, R22, CTRL_ALU(6)
     S_F16_TO_F32_H0 R20, R20, CTRL_WAIT(4, 6)
-%if %1
-    S_IDP4A_S8 R39, R16, R36, RZ, CTRL_WAIT(16, 6)
-    S_IDP4A_S8 R39, R17, R37, R39, CTRL_ALU(6)
-    S_I2F_S32 R39, R39, CTRL_ALU(6)
-    S_FMUL_R R38, R20, R38, CTRL_WAIT(32, 6)
-    S_FFMA_R R31, R38, R39, R31, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I R32, R28, 1024, R32, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I R34, R28, 256, R34, CTRL_ALU(1)
-%endif
     S_FMUL_R R20, R20, R21, CTRL_WAIT(8, 6)
     S_FFMA_R R29, R20, R22, R29, CTRL_ALU(1)
     S_IADD3_I R3, R3, -1, RZ, CTRL_ALU(1)
@@ -687,9 +670,6 @@ KERNEL k_shared_gu_q8_dp4a
     S_SHL_I R14, R12, 2, CTRL_ALU(6)
     S_IADD3_R R13, R13, R14, RZ, CTRL_ALU(6)
     S_STS R13, 0, R29, CTRL_RD(0, 4), PRED_P2
-%if %1
-    S_STS R13, 384, R31, CTRL_RD(0, 4), PRED_P2
-%endif
     S_BAR_SYNC CTRL_WAIT(1, 6)
     S_EXIT PRED_P2, CTRL_ALU(5)
     S_LDS R20, R14, 0, CTRL_WR(0, 1)
@@ -698,32 +678,15 @@ KERNEL k_shared_gu_q8_dp4a
     S_FADD_R R29, R29, R20, CTRL_WAIT(1, 6)
     S_FADD_R R29, R29, R21, CTRL_WAIT(2, 6)
     S_FADD_R R29, R29, R22, CTRL_WAIT(4, 6)
-%if %1
-    S_LDS R20, R14, 384, CTRL_WR(0, 1)
-    S_LDS R21, R14, 512, CTRL_WR(1, 1)
-    S_LDS R22, R14, 640, CTRL_WR(2, 4)
-    S_FADD_R R31, R31, R20, CTRL_WAIT(1, 6)
-    S_FADD_R R31, R31, R21, CTRL_WAIT(2, 6)
-    S_FADD_R R31, R31, R22, CTRL_WAIT(4, 6)
-%endif
     %assign _d 16
     %rep 5
         S_SHFL_BFLY R20, R29, _d, CTRL_WR(1, 4)
         S_FADD_R R29, R29, R20, CTRL_WAIT(2, 6)
-%if %1
-        S_SHFL_BFLY R20, R31, _d, CTRL_WR(1, 4)
-        S_FADD_R R31, R31, R20, CTRL_WAIT(2, 6)
-%endif
         %assign _d (_d >> 1)
     %endrep
     S_ISETP_U32_I CMP_NE, P0, R12, 0, CTRL_YLD(13)
     S_EXIT PRED_P0, CTRL_ALU(5)
     S_IMAD_WIDE_U32_I R24, R1, 4, R24, CTRL_ALU(1)
-%if %1
-    S_NOP CTRL_ALU(6)
-    S_IMAD_WIDE_U32_I R32, R2, 4, R24, CTRL_ALU(6)
-    S_STG_E R32, 0, R31, CTRL_ALU(6)
-%else
     S_MOV_C0 R12, 0x184, CTRL_ALU(6)                   ; flags
     S_LOP3_I R13, R12, 2, LOP3_AND, CTRL_ALU(6)
     S_ISETP_U32_I CMP_EQ, P2, R13, 0, CTRL_YLD(13)
@@ -743,9 +706,9 @@ KERNEL k_shared_gu_q8_dp4a
     S_LDG_E R20, R24, 0, CTRL_WR(1, 4)
     S_FADD_R R29, R29, R20, CTRL_WAIT(2, 6)
 .q8m_store:
-%endif
     S_STG_E R24, 0, R29, CTRL_ALU(6)
     FINISH
+%endif
 %endmacro
 KERNEL k_gemv_q8_mmvq
     GSQ_Q8_MMVQ 0
@@ -847,7 +810,12 @@ KERNEL k_gemv_q8_mmvq_small
 ;     0x170: xsc_va (imma_sc), 0x178: y_va, 0x180: iq_va,
 ;     0x188: N, 0x18c: K (% 256 == 0), 0x190: row_stride, 0x194: flags (bit0=add_res)
 ; =============================================================================
-KERNEL k_gemv_iq4xs_mmvq
+%macro GSQ_XS_MMVQ 1
+    %assign %%lut 512
+    %if %1 > 1
+        ; Leave room for all four 384-byte warp reduction slices.
+        %assign %%lut 1536
+    %endif
     S_S2R R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_MOV_C0 R2, 0x188, CTRL_ALU(1)                    ; N
@@ -873,7 +841,7 @@ KERNEL k_gemv_iq4xs_mmvq
     S_IMAD_WIDE_U32_I R18, R16, 1, R12, CTRL_ALU(6)
     S_LDG_E R20, R18, 0, CTRL_WR(0, 4)
     S_SHL_I R17, R0, 2, CTRL_WAIT(1, 6)
-    S_STS R17, 512, R20, CTRL_RD(0, 4)
+    S_STS R17, %%lut, R20, CTRL_RD(0, 4)
     S_BAR_SYNC CTRL_WAIT(1, 6)
 
     ; Thread mapping matching mmvq.cu (VDR=4, QI/VDR=8, nwarps=4); R12:R13 (iq_va) dead now -> reuse
@@ -887,6 +855,11 @@ KERNEL k_gemv_iq4xs_mmvq
     S_LOP3_I R19, R15, 4, LOP3_AND, CTRL_ALU(6)
     S_ISETP_U32_I CMP_NE, P3, R19, 0, CTRL_YLD(13)     ; P3 = (flags & 4): nwarps=2 (B=5)
     S_MOV_I R2, 16, CTRL_ALU(1)                        ; R2 (M) dead after bounds check -> blk stride
+    %assign %%b 1
+    %rep %1-1
+        S_MOV_R (R44+%%b),RZ,CTRL_ALU(1)
+        %assign %%b %%b+1
+    %endrep
     S_BRA .iq4xs_nw4, PRED_NP3, CTRL_ALU(5)
     S_MOV_I R2, 8, CTRL_ALU(1)
     S_ISETP_U32_I CMP_GE, P1, R12, 2, CTRL_YLD(13)
@@ -904,6 +877,17 @@ KERNEL k_gemv_iq4xs_mmvq
     S_IMAD_WIDE_U32_I R32, R30, 32, R6, CTRL_ALU(1)    ; x_ptr = xq_va + q8_blk*32
     S_IMAD_WIDE_U32_I R34, R30, 8, R8, CTRL_ALU(6)     ; xsc_ptr = xsc_va + q8_blk*8
 
+    %assign %%b 1
+    %rep %1-1
+        %assign %%p (R44+4*%%b)
+        S_IMAD_WIDE_U32_I %%p,R3,%%b,R32,CTRL_ALU(1)
+        S_IMAD_WIDE_U32_I (%%p+2),R18,(64*%%b),R34,ALU
+        S_LDG_E_128 (R52+8*%%b),%%p,0,CTRL_WR(2,1)
+        S_LDG_E_128 (R56+8*%%b),%%p,16,CTRL_WR(2,1)
+        S_LDG_E (R83+%%b),(%%p+2),0,CTRL_WR(3,1)
+        S_MOV_R (R86+%%b),RZ,CTRL_ALU(1)
+        %assign %%b %%b+1
+    %endrep
     ; Issue all 6 global loads (8B aligned for block_iq4_xs, 16B aligned for xq)
     S_LDG_E_64 R28, R20, 0, CTRL_WR(0, 1)              ; R28 = d|(scales_h<<16), R29 = scales_l
     S_LDG_E_64 R24, R22, 8, CTRL_WR(1, 1)              ; q[0], q[1]
@@ -924,16 +908,22 @@ KERNEL k_gemv_iq4xs_mmvq
         S_LOP3_I R20, R20, 0x1fe, LOP3_AND, CTRL_ALU(1)
         S_LOP3_I R21, R21, 0x1fe, LOP3_AND, CTRL_ALU(1)
         S_LOP3_I R22, R22, 0x1fe, LOP3_AND, CTRL_ALU(6)
-        S_LDS_U16 R32, R19, 512, CTRL_WR(4, 1)
-        S_LDS_U16 R33, R20, 512, CTRL_WR(4, 1)
-        S_LDS_U16 R34, R21, 512, CTRL_WR(4, 1)
-        S_LDS_U16 R35, R22, 512, CTRL_WR(4, 4)
+        S_LDS_U16 R32, R19, %%lut, CTRL_WR(4, 1)
+        S_LDS_U16 R33, R20, %%lut, CTRL_WR(4, 1)
+        S_LDS_U16 R34, R21, %%lut, CTRL_WR(4, 1)
+        S_LDS_U16 R35, R22, %%lut, CTRL_WR(4, 4)
         S_PRMT_I R19, R32, 0x5410, R33, CTRL_WAIT(16, 1)
         S_PRMT_I R20, R34, 0x5410, R35, CTRL_ALU(6)
         S_PRMT_I R21, R19, 0x6420, R20, CTRL_ALU(1)    ; v.x (low nibbles)
         S_PRMT_I R22, R19, 0x7531, R20, CTRL_ALU(6)    ; v.y (high nibbles)
         S_IDP4A_S8 R30, R21, (R36+_j), R30, CTRL_ALU(6)
         S_IDP4A_S8 R30, R22, (R40+_j), R30, CTRL_ALU(6)
+        %assign %%b 1
+        %rep %1-1
+            S_IDP4A_S8 (R86+%%b),R21,(R52+8*%%b+_j),(R86+%%b),ALU
+            S_IDP4A_S8 (R86+%%b),R22,(R56+8*%%b+_j),(R86+%%b),ALU
+            %assign %%b %%b+1
+        %endrep
         %assign _j (_j + 1)
     %endrep
 
@@ -947,6 +937,14 @@ KERNEL k_gemv_iq4xs_mmvq
     S_LOP3_I R19, R19, 15, LOP3_AND, CTRL_ALU(1)
     S_LOP3_I R20, R20, 48, LOP3_AND, CTRL_ALU(6)
     S_IADD3_I R19, R19, -32, R20, CTRL_ALU(6)          ; ls - 32
+    %assign %%b 1
+    %rep %1-1
+        S_IMAD_R (R86+%%b),(R86+%%b),R19,RZ,CTRL_ALU(1)
+        S_FMUL_R (R83+%%b),R21,(R83+%%b),ALU
+        S_I2F_S32 (R86+%%b),(R86+%%b),ALU
+        S_FFMA_R (R44+%%b),(R83+%%b),(R86+%%b),(R44+%%b),CTRL_ALU(1)
+        %assign %%b %%b+1
+    %endrep
     S_IMAD_R R30, R30, R19, RZ, CTRL_ALU(6)            ; sumi * (ls - 32)
     S_I2F_S32 R30, R30, CTRL_ALU(6)                    ; float(sumi * (ls - 32))
     S_FMUL_R R21, R21, R31, CTRL_ALU(6)                ; d = d_w * d_x
@@ -957,6 +955,9 @@ KERNEL k_gemv_iq4xs_mmvq
     S_BRA .iq4xs_loop, PRED_P1, CTRL_ALU(5)
 
 .iq4xs_red:
+%if %1 > 1
+    VERIFY_REDUCE %1,R44,R12,R13,R10,0x188
+%else
     ; Exact mmvq.cu nwarps=4 / nwarps=2 reduction in SMEM[0..383]
     S_ISETP_U32_I CMP_GT, P2, R12, 0, CTRL_YLD(13)
     S_IADD3_I R19, R12, -1, RZ, CTRL_ALU(6)
@@ -989,6 +990,10 @@ KERNEL k_gemv_iq4xs_mmvq
 .iq4xs_store:
     S_STG_E R10, 0, R44, CTRL_ALU(6)
     FINISH
+%endif
+%endmacro
+KERNEL k_gemv_iq4xs_mmvq
+    GSQ_XS_MMVQ 1
 
 ; =============================================================================
 ; EMIT_MV_Q45K_MMVQ %1 (4=Q4_K, 5=Q5_K) — Bit-exact llama.cpp mmvq.cu DP4A GEMV
@@ -997,7 +1002,7 @@ KERNEL k_gemv_iq4xs_mmvq
 ;     0x160: y_va, 0x168: w_va, 0x170: xq_va, 0x178: xsc_va,
 ;     0x180: M (N), 0x184: nblks (K/256), 0x188: row_stride, 0x18c: add_res
 ; =============================================================================
-%macro EMIT_MV_Q45K_MMVQ 1
+%macro EMIT_MV_Q45K_MMVQ 1-2 1
 %if %1 == 4
     %assign _BLK_B 144
     %assign _QS_OFF 16
@@ -1037,6 +1042,11 @@ KERNEL k_gemv_iq4xs_mmvq
     S_SHL_I R19, R19, 1, CTRL_ALU(1)                   ; jm * 2 (0 or 2)
     S_MOV_I R43, 0x01010101, CTRL_ALU(1)
     S_MOV_R R44, RZ, CTRL_ALU(6)                       ; acc = 0.0f
+    %assign %%b 1
+    %rep %2-1
+        S_MOV_R (R44+%%b),RZ,CTRL_ALU(1)
+        %assign %%b %%b+1
+    %endrep
     S_ISETP_U32_I CMP_GE, P3, R14, 2, CTRL_YLD(13)     ; P3 = (j >= 2)
     S_ISETP_U32_R CMP_GE, P1, R16, R3, CTRL_YLD(13)
     S_BRA .q45_red_%1, PRED_P1, CTRL_ALU(5)
@@ -1058,6 +1068,9 @@ KERNEL k_gemv_iq4xs_mmvq
     S_NOP CTRL_ALU(6)
 %endif
 
+%if %2 > 1
+    VERIFY_K_X %2,%1
+%endif
     ; Global loads (zero reg overlap with R20..R31)
     S_LDG_E R32, R20, 0, CTRL_WR(0, 1)                 ; dm (d | dmin<<16)
     S_LDG_E_U16 R33, R24, 4, CTRL_WR(0, 1)             ; s0
@@ -1114,6 +1127,9 @@ KERNEL k_gemv_iq4xs_mmvq
     S_LOP3_R R28, R28, R22, LOP3_OR, CTRL_ALU(1)
     S_LOP3_R R29, R29, R23, LOP3_OR, CTRL_ALU(6)
 %endif
+%if %2 > 1
+    VERIFY_Q45_DOT %2,0
+%else
     S_IDP4A_S8 R28, R28, R38, RZ, CTRL_ALU(6)
     S_IDP4A_S8 R28, R29, R39, R28, CTRL_ALU(6)         ; dot1_0
     S_IDP4A_S8 R29, R43, R38, RZ, CTRL_ALU(6)
@@ -1124,6 +1140,7 @@ KERNEL k_gemv_iq4xs_mmvq
     S_I2F_S32 R29, R29, CTRL_ALU(6)
     S_FMUL_R R30, R42, R28, CTRL_ALU(1)                ; sumf_d = d8_0 * (dot1_0*sc0)
     S_FMUL_R R31, R42, R29, CTRL_ALU(6)                ; sumf_m = d8_0 * (dot2_0*m0)
+%endif
 
     ; i = 1
     S_SHF_R_U32_I R28, R36, 4, CTRL_ALU(1)
@@ -1138,6 +1155,26 @@ KERNEL k_gemv_iq4xs_mmvq
     S_LOP3_R R28, R28, R22, LOP3_OR, CTRL_ALU(1)
     S_LOP3_R R29, R29, R23, LOP3_OR, CTRL_ALU(6)
 %endif
+%if %2 > 1
+    VERIFY_Q45_DOT %2,1
+    S_F16_TO_F32_H0 R28,R32,CTRL_ALU(1)
+    S_F16_TO_F32_H1 R29,R32,ALU
+    %assign %%b 0
+    %rep %2
+        S_FMUL_R (R49+2*%%b),R29,(R81+2*%%b),CTRL_ALU(3)
+        %assign %%b %%b+1
+    %endrep
+    %assign %%b 0
+    %rep %2
+        S_FFMA_NEGC_R (R48+2*%%b),R28,(R80+2*%%b),(R49+2*%%b),CTRL_ALU(3)
+        %assign %%b %%b+1
+    %endrep
+    %assign %%b 0
+    %rep %2
+        S_FADD_R (R44+%%b),(R44+%%b),(R48+2*%%b),CTRL_ALU(3)
+        %assign %%b %%b+1
+    %endrep
+%else
     S_IDP4A_S8 R28, R28, R40, RZ, CTRL_ALU(6)
     S_IDP4A_S8 R28, R29, R41, R28, CTRL_ALU(6)         ; dot1_1
     S_IDP4A_S8 R29, R43, R40, RZ, CTRL_ALU(6)
@@ -1155,12 +1192,16 @@ KERNEL k_gemv_iq4xs_mmvq
     S_FMUL_R R29, R29, R31, CTRL_ALU(6)                ; dmin * sumf_m
     S_FFMA_NEGC_R R28, R28, R30, R29, CTRL_ALU(6)      ; d*sumf_d - (dmin*sumf_m)
     S_FADD_R R44, R44, R28, CTRL_ALU(6)
+%endif
 
     S_IADD3_I R16, R16, 8, RZ, CTRL_ALU(6)
     S_ISETP_U32_R CMP_LT, P1, R16, R3, CTRL_YLD(13)
     S_BRA .q45_lp_%1, PRED_P1, CTRL_ALU(5)
 
 .q45_red_%1:
+%if %2 > 1
+    VERIFY_REDUCE %2,R44,R12,R13,R10,0x180
+%else
     ; Exact mmvq.cu nwarps=4 reduction in SMEM[0..383]
     S_ISETP_U32_I CMP_GT, P2, R12, 0, CTRL_YLD(13)
     S_IADD3_I R19, R12, -1, RZ, CTRL_ALU(6)
@@ -1193,6 +1234,7 @@ KERNEL k_gemv_iq4xs_mmvq
 .q45_st_%1:
     S_STG_E R10, 0, R44, CTRL_ALU(6)
     FINISH
+%endif
 %endmacro
 
 KERNEL k_mv_q4k_mmvq
@@ -1206,8 +1248,7 @@ KERNEL k_mv_q5k_mmvq
 ;   VDR=2, QI/VDR=16, nwarps=4, block_x=128, grid_x=N, regs=48 (max R44), shmem=1024
 ;   2B-aligned loads for block_q6_K (210 B). Same c0 ABI as k_mv_q4k_mmvq.
 ; =============================================================================
-; %1=1: paired K=2048 projections, two 2048-byte X rows and two
-; 512-byte scale rows. The Q6_K blocks are fetched and decoded once.
+; %1 = 0 for decode, 2..4 for batched verify.
 %macro GSQ_Q6_MMVQ 1
     S_S2R R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -1249,7 +1290,11 @@ KERNEL k_mv_q5k_mmvq
     S_MOV_I R41, 0xe0e0e0e0, CTRL_ALU(1)               ; -32 packed x4
     S_MOV_R R44, RZ, CTRL_ALU(6)                       ; acc = 0.0f
 %if %1
-    S_MOV_R R45, RZ, CTRL_ALU(6)
+    %assign %%b 1
+    %rep %1-1
+        S_MOV_R (R44+%%b),RZ,CTRL_ALU(1)
+        %assign %%b %%b+1
+    %endrep
 %endif
     S_ISETP_U32_R CMP_GE, P1, R16, R3, CTRL_YLD(13)
     S_BRA .q6k_red, PRED_P1, CTRL_ALU(5)
@@ -1285,10 +1330,7 @@ KERNEL k_mv_q5k_mmvq
     S_LDG_E R24, R30, 0, CTRL_WR(4, 1)                 ; d8_0
     S_LDG_E R25, R30, 16, CTRL_WR(4, 4)                ; d8_1
 %if %1
-    S_LDG_E_64 R46, R28, 2048, CTRL_WR(3, 1)
-    S_LDG_E_64 R48, R28, 2112, CTRL_WR(3, 1)
-    S_LDG_E R50, R30, 512, CTRL_WR(4, 1)
-    S_LDG_E R51, R30, 528, CTRL_WR(4, 4)
+    VERIFY_K_X %1,6
 %endif
     S_NOP CTRL_WAIT(24, 6)
 
@@ -1309,6 +1351,9 @@ KERNEL k_mv_q5k_mmvq
     S_LOP3_I R29, R29, 0x30303030, LOP3_AND, CTRL_ALU(6)
     S_LOP3_R R26, R26, R27, LOP3_OR, CTRL_ALU(1)       ; v0_0
     S_LOP3_R R28, R28, R29, LOP3_OR, CTRL_ALU(6)       ; v1_0
+%if %1
+    VERIFY_Q6_DOT %1,0
+%else
     S_IDP4A_S8 R30, R26, R20, RZ, CTRL_ALU(6)
     S_IDP4A_S8 R30, R41, R20, R30, CTRL_ALU(6)
     S_IDP4A_S8 R30, R28, R21, R30, CTRL_ALU(6)
@@ -1316,14 +1361,6 @@ KERNEL k_mv_q5k_mmvq
     S_IMAD_R R30, R30, R2, RZ, CTRL_ALU(6)             ; sumi_0 * sc0
     S_I2F_S32 R30, R30, CTRL_ALU(6)
     S_FMUL_R R34, R24, R30, CTRL_ALU(6)                ; sumf = d8_0 * (sumi_0*sc0)
-%if %1
-    S_IDP4A_S8 R52, R26, R46, RZ, CTRL_ALU(6)
-    S_IDP4A_S8 R52, R41, R46, R52, CTRL_ALU(6)
-    S_IDP4A_S8 R52, R28, R47, R52, CTRL_ALU(6)
-    S_IDP4A_S8 R52, R41, R47, R52, CTRL_ALU(6)
-    S_IMAD_R R52, R52, R2, RZ, CTRL_ALU(6)
-    S_I2F_S32 R52, R52, CTRL_ALU(6)
-    S_FMUL_R R53, R50, R52, CTRL_ALU(6)
 %endif
 
     ; i = 1
@@ -1335,6 +1372,15 @@ KERNEL k_mv_q5k_mmvq
     S_LOP3_I R29, R39, 0x30303030, LOP3_AND, CTRL_ALU(6)
     S_LOP3_R R26, R26, R27, LOP3_OR, CTRL_ALU(1)       ; v0_1
     S_LOP3_R R28, R28, R29, LOP3_OR, CTRL_ALU(6)       ; v1_1
+%if %1
+    VERIFY_Q6_DOT %1,1
+    S_F16_TO_F32_H0 R36,R0,ALU
+    %assign %%b 0
+    %rep %1
+        S_FFMA_R (R44+%%b),R36,(R52+%%b),(R44+%%b),CTRL_ALU(3)
+        %assign %%b %%b+1
+    %endrep
+%else
     S_IDP4A_S8 R30, R26, R22, RZ, CTRL_ALU(6)
     S_IDP4A_S8 R30, R41, R22, R30, CTRL_ALU(6)
     S_IDP4A_S8 R30, R28, R23, R30, CTRL_ALU(6)
@@ -1344,15 +1390,6 @@ KERNEL k_mv_q5k_mmvq
     S_FFMA_R R34, R25, R30, R34, CTRL_ALU(1)           ; sumf += d8_1 * (sumi_1*sc1)
     S_F16_TO_F32_H0 R36, R0, CTRL_ALU(6)               ; d
     S_FFMA_R R44, R36, R34, R44, CTRL_ALU(6)           ; acc += d * sumf
-%if %1
-    S_IDP4A_S8 R52, R26, R48, RZ, CTRL_ALU(6)
-    S_IDP4A_S8 R52, R41, R48, R52, CTRL_ALU(6)
-    S_IDP4A_S8 R52, R28, R49, R52, CTRL_ALU(6)
-    S_IDP4A_S8 R52, R41, R49, R52, CTRL_ALU(6)
-    S_IMAD_R R52, R52, R32, RZ, CTRL_ALU(6)
-    S_I2F_S32 R52, R52, CTRL_ALU(6)
-    S_FFMA_R R53, R51, R52, R53, CTRL_ALU(6)
-    S_FFMA_R R45, R36, R53, R45, CTRL_ALU(6)
 %endif
 
     S_IADD3_I R16, R16, 8, RZ, CTRL_ALU(6)
@@ -1360,6 +1397,9 @@ KERNEL k_mv_q5k_mmvq
     S_BRA .q6k_lp, PRED_P1, CTRL_ALU(5)
 
 .q6k_red:
+%if %1
+    VERIFY_REDUCE %1,R44,R12,R13,R10,0x180
+%else
     ; Exact mmvq.cu nwarps=4 reduction in SMEM[0..383]
     S_ISETP_U32_I CMP_GT, P2, R12, 0, CTRL_YLD(13)
     S_IADD3_I R19, R12, -1, RZ, CTRL_ALU(6)
@@ -1367,9 +1407,6 @@ KERNEL k_mv_q5k_mmvq
     S_SHL_I R23, R13, 2, CTRL_ALU(6)
     S_IADD3_R R19, R19, R23, RZ, CTRL_ALU(6)
     S_STS R19, 0, R44, CTRL_RD(0, 4), PRED_P2
-%if %1
-    S_STS R19, 384, R45, CTRL_RD(0, 4), PRED_P2
-%endif
     S_BAR_SYNC CTRL_WAIT(1, 6)
     S_EXIT PRED_P2, CTRL_ALU(5)
     S_LDS R20, R23, 0, CTRL_WR(0, 1)
@@ -1378,41 +1415,24 @@ KERNEL k_mv_q5k_mmvq
     S_FADD_R R44, R44, R20, CTRL_WAIT(1, 6)
     S_FADD_R R44, R44, R21, CTRL_WAIT(2, 6)
     S_FADD_R R44, R44, R22, CTRL_WAIT(4, 6)
-%if %1
-    S_LDS R20, R23, 384, CTRL_WR(0, 1)
-    S_LDS R21, R23, 512, CTRL_WR(1, 1)
-    S_LDS R22, R23, 640, CTRL_WR(2, 4)
-    S_FADD_R R45, R45, R20, CTRL_WAIT(1, 6)
-    S_FADD_R R45, R45, R21, CTRL_WAIT(2, 6)
-    S_FADD_R R45, R45, R22, CTRL_WAIT(4, 6)
-%endif
     %assign _d 16
     %rep 5
         S_SHFL_BFLY R20, R44, _d, CTRL_WR(1, 4)
         S_FADD_R R44, R44, R20, CTRL_WAIT(2, 6)
-%if %1
-        S_SHFL_BFLY R20, R45, _d, CTRL_WR(1, 4)
-        S_FADD_R R45, R45, R20, CTRL_WAIT(2, 6)
-%endif
         %assign _d (_d >> 1)
     %endrep
     S_ISETP_U32_I CMP_NE, P0, R13, 0, CTRL_YLD(13)
     S_EXIT PRED_P0, CTRL_ALU(5)
     S_IMAD_WIDE_U32_I R10, R1, 4, R10, CTRL_ALU(6)
-%if %1
-    S_MOV_C0 R2, 0x180, CTRL_ALU(6)
-    S_IMAD_WIDE_U32_I R20, R2, 4, R10, CTRL_ALU(6)
-    S_STG_E R20, 0, R45, CTRL_ALU(6)
-%else
     S_LOP3_I R19, R15, 1, LOP3_AND, CTRL_ALU(6)
     S_ISETP_U32_I CMP_EQ, P2, R19, 0, CTRL_YLD(13)
     S_BRA .q6k_st, PRED_P2, CTRL_ALU(5)
     S_LDG_E R20, R10, 0, CTRL_WR(1, 4)
     S_FADD_R R44, R44, R20, CTRL_WAIT(2, 6)
 .q6k_st:
-%endif
     S_STG_E R10, 0, R44, CTRL_ALU(6)
     FINISH
+%endif
 %endmacro
 KERNEL k_mv_q6k_mmvq
     GSQ_Q6_MMVQ 0

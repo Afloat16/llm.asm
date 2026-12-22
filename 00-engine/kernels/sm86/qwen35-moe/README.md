@@ -86,8 +86,15 @@ geometry, sampling and the serving ABI are rejected.
 
 One next-token block is reused autoregressively. The default is one
 proposal and two verify rows. A clean build with `-DMTP_K=2` or `-DMTP_K=3`
-uses three or four verify rows, respectively. Only the two-row case uses
-paired SM86 Q8_0 and Q6_K MMVQ. Verify preserves the single-row reduction
+uses three or four verify rows, respectively. For B=2..4 the SM86 verifier
+shares weight loads across rows for planar Q8_0, Q4_K/Q5_K/Q6_K, IQ4_XS
+and K=2048 BF16. A flat Q8_1 grid quantizes all rows of each new input.
+Routed IQ experts expand a weight row once for the slots in its bucket;
+the MMVQ path keeps the integer scale truncations and original slot order.
+Unsupported shapes retain the per-token fallback. The GSQ test includes
+a 4096-token sparse case; pass `--long-ids long.u32` directly to
+`tests/test_mtp.py` to replay a particular 4096-ID fixture.
+Verify preserves the single-row reduction
 order, updates index pools at each live position and selects pools per
 causal row from 2052 KV entries on. The optional prefill Stream-K plan is
 not the decode schedule. Near capacity the engine commits one token at
