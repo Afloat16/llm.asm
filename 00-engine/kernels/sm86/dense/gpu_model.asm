@@ -137,6 +137,10 @@ extern k_causal_gqa_batch, k_causal_gqa_batch_f16
 extern k_causal_gqa_hmma_batch, k_causal_gqa_hmma_batch_f16
 extern k_causal_gqa_batch_outf16, k_causal_gqa_batch_f16_outf16
 extern k_causal_gqa_hmma_batch_outf16, k_causal_gqa_hmma_batch_f16_outf16
+%ifndef SASS_SM120
+extern k_causal_gqa_hmma_4w_batch, k_causal_gqa_hmma_4w_batch_f16
+extern k_causal_gqa_hmma_4w_batch_outf16, k_causal_gqa_hmma_4w_batch_f16_outf16
+%endif
 extern k_embed_batch_q4_k, k_embed_batch_q6_k
 extern k_rmsnorm_batch_outf16, k_swiglu_batch_f32
 extern k_copy_last_x
@@ -276,6 +280,9 @@ pp_serial: resd 1           ; main.asm --pp-serial: no batched prefill
 %endif
 gqa_group: resd 1
 gqa_pair: resd 1
+%ifndef SASS_SM120
+gqa_quad: resd 1
+%endif
 global kv_fp16
 kv_fp16: resd 1
 emb_qc: resd 1
@@ -1893,6 +1900,15 @@ gpu_model_init:
     dec     ecx
 .paired:
     mov     [gqa_pair],ecx
+%ifndef SASS_SM120
+    ; 4-warp HMMA FlashAttention shares a KV head across 4/2/1 Q-heads (Br=16/32/64).
+    mov     edx, 4
+    test    eax, 3
+    jz      .quad_ok
+    mov     edx, ecx
+.quad_ok:
+    mov     [gqa_quad], edx
+%endif
     mov     ecx,eax
     lea     eax,[rcx+65535]
     xor     edx,edx
@@ -3646,6 +3662,10 @@ gpu_model_init:
     mov     [rdx + 0x1a0], eax
     mov     eax, [gqa_pair]
     mov     [rdx + 0x1a4], eax
+%ifndef SASS_SM120
+    mov     eax, [gqa_quad]
+    mov     [rdx + 0x1a8], eax
+%endif
     mov     rdi, [rsp + 168]
     sub     rdi, [rel bp_slot_base]
     xor     edx, edx
@@ -4439,6 +4459,10 @@ gpu_prefill_batch:
     mov     [rsp + 24], rax             ; va_gqa_q8_fp32
     lea     rdi, [rel k_causal_gqa_hmma_batch]
     lea     rax, [rel k_causal_gqa_hmma_batch_f16]
+%ifndef SASS_SM120
+    lea     rdi, [rel k_causal_gqa_hmma_4w_batch]
+    lea     rax, [rel k_causal_gqa_hmma_4w_batch_f16]
+%endif
     cmp     dword [kv_fp16], 0
     cmovne  rdi, rax
     call    get_kernel_va
@@ -4451,6 +4475,10 @@ gpu_prefill_batch:
     mov     [rsp + 40], rax             ; va_gqa_f16_fp32
     lea     rdi, [rel k_causal_gqa_hmma_batch_outf16]
     lea     rax, [rel k_causal_gqa_hmma_batch_f16_outf16]
+%ifndef SASS_SM120
+    lea     rdi, [rel k_causal_gqa_hmma_4w_batch_outf16]
+    lea     rax, [rel k_causal_gqa_hmma_4w_batch_f16_outf16]
+%endif
     cmp     dword [kv_fp16], 0
     cmovne  rdi, rax
     call    get_kernel_va
@@ -4460,6 +4488,12 @@ gpu_prefill_batch:
     xor     edx, edx
     div     dword [rel gqa_pair]
     mov     [rsp + 100], eax            ; gx_gqa
+%ifndef SASS_SM120
+    mov     eax, [rbp + CTX_N_HEADS]
+    xor     edx, edx
+    div     dword [rel gqa_quad]
+    mov     [rsp + 128], eax            ; gx_gqa_4w
+%endif
 
 .chunk_lp:
     test    r13, r13
@@ -4506,6 +4540,21 @@ gpu_prefill_batch:
     lea     eax, [r8d + 63]
     shr     eax, 6
     mov     [rsp + 84], eax             ; bn_kq = (B+63)>>6
+%ifndef SASS_SM120
+    ; gy_gqa_4w = ceil(B / (64 / gqa_quad)): gy_16 (h=4), ceil(B/32) (h=2), ceil(B/64) (h=1)
+    mov     edx, [rel gqa_quad]
+    cmp     edx, 4
+    jne     .gy4w_chk2
+    mov     eax, [rsp + 76]
+    jmp     .gy4w_set
+.gy4w_chk2:
+    cmp     edx, 2
+    jne     .gy4w_set                   ; h=1 -> eax already holds bn_kq = ceil(B/64)
+    lea     eax, [r8d + 31]
+    shr     eax, 5
+.gy4w_set:
+    mov     [rsp + 132], eax            ; gy_gqa_4w
+%endif
 
     ; Write batch metadata to gpu_state and clear tail_flag
     mov     rax, [rbx + GMOD_STATE_VA]
@@ -4824,12 +4873,18 @@ gpu_prefill_batch:
     jmp     .p_next
 .pgqa_q8_hmma:
     mov     rsi, [rsp + 32]             ; va_gqa_q8_hmma
+%ifndef SASS_SM120
+    mov     edx, [rsp + 128]            ; gx_gqa_4w
+    mov     ecx, [rsp + 132]            ; gy_gqa_4w
+    mov     r8d, 0x34444000
+    mov     r9d, 0x00800030             ; block_x = 128 (4 warps)
+    mov     r10d, 0x0022a801            ; regs = 168 (3 CTAs/SM = 12 warps/SM)
+%else
     mov     edx, [rsp + 100]
     mov     ecx, [rsp + 76]             ; gy_16
     mov     r8d, 0x34444000
     mov     r9d, 0x00400030
     mov     r10d, 0x00228001
-%ifdef SASS_SM120
 %ifdef KV_TILE_AHEAD
     cmp     dword [kv_fp16], 0
     je      .pgqa_q8_hmma_ready
@@ -4854,12 +4909,18 @@ gpu_prefill_batch:
     jmp     .p_next
 .pgqa_f16_hmma:
     mov     rsi, [rsp + 48]             ; va_gqa_f16_hmma
+%ifndef SASS_SM120
+    mov     edx, [rsp + 128]            ; gx_gqa_4w
+    mov     ecx, [rsp + 132]            ; gy_gqa_4w
+    mov     r8d, 0x34444000
+    mov     r9d, 0x00800030             ; block_x = 128 (4 warps)
+    mov     r10d, 0x0022a801            ; regs = 168 (3 CTAs/SM = 12 warps/SM)
+%else
     mov     edx, [rsp + 100]
     mov     ecx, [rsp + 76]             ; gy_16
     mov     r8d, 0x34444000
     mov     r9d, 0x00400030
     mov     r10d, 0x00228001
-%ifdef SASS_SM120
 %ifdef KV_TILE_AHEAD
     cmp     dword [kv_fp16], 0
     je      .pgqa_f16_hmma_ready
