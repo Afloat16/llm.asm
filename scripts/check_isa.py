@@ -13,10 +13,10 @@ avx1 profile: flags the forms listed below, not every possible extension:
   - AVX2: 256-bit integer ops (vp* on ymm, vmovntdqa / vmpsadbw on ymm),
     vpbroadcast*, register-source vbroadcastss/sd, lane-crossing permutes,
     gathers, variable shifts, masked moves, vpblendd;
-  - AVX-512: any zmm or mask (k0..k7) register;
+  - AVX-512: any EVEX encoding, zmm or mask (k0..k7) register;
   - BMI1/BMI2/LZCNT and other post-Sandy-Bridge scalar extensions
     (movbe, rdrand, rdseed, adcx/adox, rd/wr fs/gs base, invpcid, clflushopt, clwb).
-sse2 profile: a deny list over the mnemonics, so any v* instruction fails.
+sse2 profile: reject VEX/EVEX encodings and a deny list over the mnemonics.
 Exit status 1 if anything is found.
 """
 
@@ -49,6 +49,7 @@ SSE2_DENY = re.compile(
     r"|movbe|rdrand|rdseed|rd[fg]sbase|wr[fg]sbase|invpcid|clflushopt|clwb)$"
 )
 PREFIXES = {"lock", "rep", "repz", "repnz", "bnd", "notrack", "data16", "cs", "ds", "es"}
+LEGACY_PREFIX_BYTES = {"26", "2e", "36", "3e", "64", "65", "66", "67", "f0", "f2", "f3"}
 
 
 def disassemble(path):
@@ -57,7 +58,7 @@ def disassemble(path):
     # Its small 32-bit entry stub may decode as noise; it holds no SIMD code.
     arch = ["-m", "i386:x86-64"] if "elf32" in head else []
     return subprocess.run(
-        ["objdump", "-d", "-M", "intel", *arch, "--no-show-raw-insn", path],
+        ["objdump", "-d", "-M", "intel", *arch, "--insn-width=15", path],
         capture_output=True, text=True, check=True,
     ).stdout
 
@@ -66,23 +67,31 @@ def scan(path, profile="avx1"):
     bad = []
     count = 0
     for line in disassemble(path).splitlines():
-        m = re.match(r"\s*([0-9a-f]+):\s+(\S+)\s*(.*)", line)
+        # Keep the encoding: EVEX can use only low XMM/YMM registers and even
+        # the same mnemonic as AVX1. VEX also encodes non-v* instructions.
+        # Full 15-byte width prevents objdump from wrapping an instruction.
+        m = re.match(r"\s*([0-9a-f]+):\t([0-9a-f ]+)\t\s*(\S+)\s*(.*)", line)
         if not m:
             continue
-        addr, mnem, ops = m.groups()
+        addr, raw, mnem, ops = m.groups()
+        encoding = next((b for b in raw.split() if b not in LEGACY_PREFIX_BYTES), "")
+        if mnem == "(bad)":  # the 32-bit entry stub, decoded as 64-bit
+            continue
         if profile == "sse2":
             # a prefix may be the first token: the instruction is the next one
             while mnem in PREFIXES and ops:
                 mnem, _, ops = ops.partition(" ")
                 ops = ops.strip()
-            if mnem == "(bad)":  # the 32-bit entry stub, decoded as 64-bit
+            if mnem == "(bad)":
                 continue
             count += 1
-            if SSE2_DENY.match(mnem):
+            if encoding in ("c4", "c5", "62") or SSE2_DENY.match(mnem):
                 bad.append(f"{path}: {addr}: {mnem} {ops}   [beyond SSE2]")
             continue
         reason = None
-        if ALWAYS_BAD.match(mnem):
+        if encoding == "62":
+            reason = "EVEX encoding"
+        elif ALWAYS_BAD.match(mnem):
             reason = "FMA/F16C/AVX2/BMI or later"
         elif AVX512_REG.search(ops):
             reason = "AVX-512 register"
@@ -120,3 +129,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
